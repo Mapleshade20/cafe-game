@@ -95,18 +95,20 @@ export const BLENDER = {
   ejectSpeed: 2.8,
 };
 
-const QUEUE_RECT: Rect = { x: FIELD.x, y: FIELD.y, w: FIELD.w, h: 140 };
+const QUEUE_RECT: Rect = { x: FIELD.x, y: FIELD.y, w: FIELD.w, h: 170 };
+
+/** Animals walk in from both sides (fair to both stations): dir 1 = left → right, -1 = right → left. */
+export type WalkDir = 1 | -1;
 
 export const QUEUE = {
   /** Order area: no collision at all. Dishes that land here attract the animal that ordered them. */
   rect: QUEUE_RECT,
-  /** Animal positions are body centers; the view draws feet ~24 px lower. */
-  laneY: QUEUE_RECT.y + 104,
-  leaveY: QUEUE_RECT.y + 84,
-  entranceX: FIELD.x - 40,
-  /** Where the head of the line stops, next to the exit. */
-  frontX: FIELD.x + FIELD.w - 60,
-  exitX: FIELD.x + FIELD.w + 50,
+  /** Animal positions are body centers; the view draws feet ~24 px lower. One lane per direction. */
+  laneY: { 1: QUEUE_RECT.y + 140, [-1]: QUEUE_RECT.y + 114 } as Record<WalkDir, number>,
+  /** Where each direction enters, stops at the head of its line, and leaves. */
+  entranceX: { 1: FIELD.x - 40, [-1]: FIELD.x + FIELD.w + 40 } as Record<WalkDir, number>,
+  frontX: { 1: FIELD.x + FIELD.w - 60, [-1]: FIELD.x + 60 } as Record<WalkDir, number>,
+  exitX: { 1: FIELD.x + FIELD.w + 50, [-1]: FIELD.x - 50 } as Record<WalkDir, number>,
   spacing: 140,
   walkSpeed: 45, // px/s, the slow shuffle along the line
   fetchSpeed: 340, // px/s, walking over to grab a dish

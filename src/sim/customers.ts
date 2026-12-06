@@ -1,4 +1,4 @@
-import { CUSTOMER, QUEUE, ROUND } from './config';
+import { CUSTOMER, QUEUE, ROUND, type WalkDir } from './config';
 import type { Item, Owner } from './items';
 import { ANIMALS, ANIMAL_KINDS, dishMatches, type AnimalKind, type Dish, type Stars } from './recipes';
 import type { Vec } from './world';
@@ -13,6 +13,8 @@ export type CustomerState = 'queue' | 'fetch' | 'leaving';
 export interface Customer {
   id: number;
   animal: AnimalKind;
+  /** Walking direction along the garden: 1 = left → right, -1 = right → left. */
+  dir: WalkDir;
   dish: Dish;
   state: CustomerState;
   mood: 'happy' | 'angry' | null;
@@ -81,6 +83,7 @@ let nextId = 1;
 export class Customers {
   list: Customer[] = [];
   private spawnTimer = 0;
+  private nextDir: WalkDir = 1;
 
   constructor(private rng: () => number = Math.random) {}
 
@@ -96,8 +99,9 @@ export class Customers {
   /** `items` are the dishes currently on the field (rigid bodies). */
   update(dt: number, elapsed: number, items: Item[], events: CustomerEvents): void {
     this.spawnTimer -= dt;
-    if (this.spawnTimer <= 0 && this.active.length < QUEUE.max && this.entranceClear()) {
-      this.spawn(elapsed);
+    const dir = this.spawnTimer <= 0 && this.active.length < QUEUE.max ? this.pickDir() : null;
+    if (dir !== null) {
+      this.spawn(elapsed, dir);
       this.spawnTimer = spawnIntervalAt(elapsed);
     }
 
@@ -105,8 +109,8 @@ export class Customers {
 
     for (const c of [...this.list]) {
       if (c.state === 'leaving') {
-        stepToward(c, QUEUE.exitX, QUEUE.leaveY, QUEUE.leaveSpeed * dt);
-        if (c.x >= QUEUE.exitX) this.list.splice(this.list.indexOf(c), 1);
+        stepToward(c, QUEUE.exitX[c.dir], QUEUE.laneY[c.dir], QUEUE.leaveSpeed * dt);
+        if ((c.x - QUEUE.exitX[c.dir]) * c.dir >= 0) this.list.splice(this.list.indexOf(c), 1);
         continue;
       }
 
@@ -132,14 +136,16 @@ export class Customers {
         continue;
       }
 
-      // In line: shuffle toward the front, keeping a gap behind whoever is ahead in the lane.
+      // In line: shuffle toward the front, keeping a gap behind whoever is ahead in this lane.
+      const d = c.dir;
       const ahead = this.list
-        .filter((o) => o !== c && o.state === 'queue' && isAhead(o, c))
-        .reduce<Customer | null>((best, o) => (!best || o.x < best.x ? o : best), null);
-      const goalX = Math.min(QUEUE.frontX, ahead ? ahead.x - QUEUE.spacing : Infinity);
-      const dx = goalX - c.x;
+        .filter((o) => o !== c && o.state === 'queue' && o.dir === d && isAhead(o, c))
+        .reduce<Customer | null>((best, o) => (!best || o.x * d < best.x * d ? o : best), null);
+      // Positions measured along the walking direction, so one rule serves both lanes.
+      const goal = Math.min(QUEUE.frontX[d] * d, ahead ? ahead.x * d - QUEUE.spacing : Infinity);
+      const dx = goal * d - c.x;
       c.x += Math.sign(dx) * Math.min(Math.abs(dx), QUEUE.walkSpeed * dt);
-      const dy = QUEUE.laneY - c.y;
+      const dy = QUEUE.laneY[d] - c.y;
       c.y += Math.sign(dy) * Math.min(Math.abs(dy), QUEUE.fetchSpeed * dt);
     }
   }
@@ -184,11 +190,18 @@ export class Customers {
     c.target = null;
   }
 
-  private entranceClear(): boolean {
-    return !this.list.some((c) => c.state === 'queue' && c.x < QUEUE.entranceX + QUEUE.spacing);
+  private entranceClear(d: WalkDir): boolean {
+    return !this.list.some((c) => c.state === 'queue' && c.dir === d && (c.x - QUEUE.entranceX[d]) * d < QUEUE.spacing);
   }
 
-  private spawn(elapsed: number): void {
+  /** Alternate sides; if the preferred entrance is crowded, use the other one. */
+  private pickDir(): WalkDir | null {
+    const order: WalkDir[] = this.nextDir === 1 ? [1, -1] : [-1, 1];
+    return order.find((d) => this.entranceClear(d)) ?? null;
+  }
+
+  private spawn(elapsed: number, dir: WalkDir): void {
+    this.nextDir = dir === 1 ? -1 : 1;
     const animal = ANIMAL_KINDS[Math.floor(this.rng() * ANIMAL_KINDS.length)];
     const maxStars = maxStarsAt(elapsed);
     const menu = ANIMALS[animal].menu.filter((d) => d.stars <= maxStars);
@@ -200,8 +213,9 @@ export class Customers {
       dish,
       state: 'queue',
       mood: null,
-      x: QUEUE.entranceX,
-      y: QUEUE.laneY,
+      dir,
+      x: QUEUE.entranceX[dir],
+      y: QUEUE.laneY[dir],
       patience,
       patienceMax: patience,
       target: null,
@@ -210,7 +224,7 @@ export class Customers {
   }
 }
 
-/** Line order: further right is further ahead; ties go to whoever arrived first. */
+/** Line order within one lane: further along the walking direction is ahead; ties go to whoever arrived first. */
 function isAhead(o: Customer, c: Customer): boolean {
-  return o.x > c.x || (o.x === c.x && o.id < c.id);
+  return o.x * c.dir > c.x * c.dir || (o.x === c.x && o.id < c.id);
 }

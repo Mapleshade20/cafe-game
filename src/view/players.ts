@@ -52,7 +52,7 @@ export class PlayerView {
 
     // Produce crates on the outer side of the rug, ordered left→right on screen.
     const outer = outerSide(slot, anchor);
-    const xs = RAW_BASES.map((_, i) => anchor.x + outer * (84 + i * 50));
+    const xs = RAW_BASES.map((_, i) => anchor.x + outer * (72 + i * 46));
     const sorted = [...xs].sort((a, b) => a - b);
     RAW_BASES.forEach((base, i) => {
       const x = sorted[i];
@@ -62,7 +62,7 @@ export class PlayerView {
       this.crates.push({ base, img, food, x, y });
     });
     this.arrow = artImage(scene, 0, 0, 'select-arrow').setTint(color).setDepth(DEPTH.stations + 3);
-    const keyX = outer < 0 ? sorted[0] - 38 : sorted[2] + 38;
+    const keyX = outer < 0 ? sorted[0] - 34 : sorted[2] + 34;
     this.keycap = scene.add
       .text(snap(keyX), snap(anchor.y + 8), CYCLE_KEY[id], { fontFamily: FONT.pixel, fontSize: '16px', color: '#3b2a20' })
       .setOrigin(0.5)

@@ -6,6 +6,8 @@ import { Game } from './game';
 import { makeItem, type Item } from './items';
 import type { PlayerInput } from './players';
 import { ANIMALS, blend, ingredientsOf, type Dish } from './recipes';
+import { Bot, type Difficulty } from './ai';
+import { generateLevel, insideConvex, mulberry32 } from './level';
 import { tracePath } from './world';
 
 const IDLE: PlayerInput = { turn: 0, throwHeld: false, hook: false, cycle: false };
@@ -184,7 +186,7 @@ describe('blender', () => {
     shootAtBlender(game, makeItem('grass', 'iced', 0), -Math.PI / 2); // from above
     shootAtBlender(game, makeItem('banana', 'grilled', 1), Math.PI / 2); // from below
     run(game, 0.4);
-    expect(game.blender.contents).toHaveLength(2);
+    expect(game.blenders[0].contents).toHaveLength(2);
     expect(game.items.list).toHaveLength(0);
     run(game, BLENDER.blendSeconds);
     expect(game.items.list).toHaveLength(1);
@@ -203,7 +205,7 @@ describe('blender', () => {
     const a = makeItem('potato', 'grilled', 1);
     shootAtBlender(game, a, Math.PI);
     run(game, 0.4);
-    expect(game.blender.contents).toEqual([a]);
+    expect(game.blenders[0].contents).toEqual([a]);
     run(game, BLENDER.singleWaitSeconds);
     expect(game.items.list).toEqual([a]);
     expect(a).toMatchObject({ base: 'potato', temp: 'grilled', owner: 1 });
@@ -217,7 +219,7 @@ describe('blender', () => {
     const third = makeItem('potato', 'plain', 1);
     shootAtBlender(game, third, -Math.PI / 2); // from above
     run(game, 0.5);
-    expect(game.blender.contents).not.toContain(third);
+    expect(game.blenders[0].contents).not.toContain(third);
     expect(pos(third).y).toBeLessThan(center.y - radius);
   });
 });
@@ -327,7 +329,7 @@ describe('order area', () => {
     expect(game.players[1].money).toBe(7.5); // 1-star, served with more than half patience left
     expect(game.players[1].serves).toBe(1);
     expect(penguin.state).toBe('queue');
-    expect(penguin.y).toBe(QUEUE.laneY);
+    expect(penguin.y).toBe(QUEUE.laneY[penguin.dir]);
   });
 
   it('ignores wrong dishes in the area and matching dishes outside it', () => {
@@ -349,7 +351,7 @@ describe('order area', () => {
     Matter.Body.setPosition(dish.body!, { x: 1100, y: 420 });
     run(game, 1.5);
     expect(monkey.state).toBe('queue');
-    expect(monkey.y).toBe(QUEUE.laneY);
+    expect(monkey.y).toBe(QUEUE.laneY[monkey.dir]);
     expect(game.items.list).toContain(dish);
   });
 
@@ -364,22 +366,31 @@ describe('order area', () => {
     expect(far.state).toBe('queue');
   });
 
-  it('animals file in one by one, walk toward the exit and keep their spacing', () => {
+  it('animals come in from both sides, walk their own lane toward the far end and keep their spacing', () => {
     const game = new Game(0, 'play');
     let maxActive = 0;
     let minGap = Infinity;
-    for (let i = 0; i < 60 * 28; i++) {
+    for (let i = 0; i < 60 * 40; i++) {
       game.tick(DT, [IDLE, IDLE]);
-      const xs = game.customers.list.filter((c) => c.state === 'queue').map((c) => c.x).sort((p, q) => p - q);
-      for (let k = 1; k < xs.length; k++) minGap = Math.min(minGap, xs[k] - xs[k - 1]);
+      for (const d of [1, -1] as const) {
+        const xs = game.customers.list.filter((c) => c.state === 'queue' && c.dir === d).map((c) => c.x).sort((p, q) => p - q);
+        for (let k = 1; k < xs.length; k++) minGap = Math.min(minGap, xs[k] - xs[k - 1]);
+      }
       maxActive = Math.max(maxActive, game.customers.active.length);
     }
     expect(maxActive).toBeGreaterThanOrEqual(3);
     expect(maxActive).toBeLessThanOrEqual(QUEUE.max);
     expect(minGap).toBeGreaterThan(QUEUE.spacing - 2);
-    const head = Math.max(...game.customers.active.map((c) => c.x));
-    expect(head).toBeGreaterThan(QUEUE.entranceX + 900);
-    expect(head).toBeLessThanOrEqual(QUEUE.frontX);
+    const active = game.customers.active;
+    // Spawns alternate sides, so both lanes are used and each animal sits on its own lane.
+    expect(new Set(active.map((c) => c.dir)).size).toBe(2);
+    for (const c of active) {
+      expect(c.y).toBe(QUEUE.laneY[c.dir]);
+      expect((c.x - QUEUE.entranceX[c.dir]) * c.dir).toBeGreaterThan(0);
+      expect((QUEUE.frontX[c.dir] - c.x) * c.dir).toBeGreaterThanOrEqual(0);
+    }
+    const leftToRight = active.filter((c) => c.dir === 1).map((c) => c.x);
+    expect(Math.max(...leftToRight)).toBeGreaterThan(QUEUE.entranceX[1] + 900);
   });
 
   it('an animal that runs out of patience leaves and costs both players $3', () => {
@@ -463,5 +474,92 @@ describe('events for the view', () => {
     run(game, ITEM.restSeconds + ITEM.blinkSeconds + 0.2);
     const gone = game.drainEvents().find((e) => e.type === 'despawn');
     expect(gone).toMatchObject({ type: 'despawn', item, at: { x: 640, y: 420 } });
+  });
+});
+
+describe('random levels', () => {
+  const seeds = Array.from({ length: 200 }, (_, i) => i * 7919 + 1);
+
+  it('every generated level is playable, mirror-symmetric and leaves the garden and stations clear', () => {
+    const kinds = new Set<string>();
+    for (const seed of seeds) {
+      const level = generateLevel(seed);
+      kinds.add(level.name);
+      const r = QUEUE.rect;
+      for (const p of [{ x: r.x, y: r.y + r.h }, { x: r.x + r.w, y: r.y + r.h }]) expect(insideConvex(level.shape, p, -0.01)).toBe(true);
+      for (const s of STAFF.slots) expect(insideConvex(level.shape, s.anchor, 30)).toBe(true);
+      expect(level.zones.some((z) => z.kind === 'freeze')).toBe(true);
+      expect(level.zones.some((z) => z.kind === 'grill')).toBe(true);
+      expect(level.blenders.length).toBeGreaterThanOrEqual(1);
+      const boxes = [
+        ...level.zones.map((z) => z.rect),
+        ...level.obstacles.map((o) => ({ x: o.x - o.w / 2, y: o.y - o.h / 2, w: o.w, h: o.h })),
+        ...level.blenders.map((b) => ({ x: b.x - level.blenderRadius, y: b.y - level.blenderRadius, w: level.blenderRadius * 2, h: level.blenderRadius * 2 })),
+      ];
+      for (const b of boxes) {
+        expect(b.y).toBeGreaterThan(r.y + r.h); // nothing in the garden
+        // Mirror symmetry: every box has a twin reflected across the center line.
+        const mx = 2 * 640 - b.x - b.w;
+        expect(boxes.some((o) => Math.abs(o.x - mx) < 0.01 && Math.abs(o.y - b.y) < 0.01 && o.w === b.w)).toBe(true);
+      }
+      for (let i = 0; i < boxes.length; i++)
+        for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i];
+          const b = boxes[j];
+          expect(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y).toBe(true);
+        }
+    }
+    expect(kinds.size).toBeGreaterThanOrEqual(4);
+  });
+
+  it('the aim preview still predicts bounces off slanted walls', () => {
+    const level = { ...generateLevel(3), obstacles: [], blenders: [{ x: 640, y: 300 }], name: 'test' };
+    level.shape = [
+      { x: 16, y: 56 },
+      { x: 1264, y: 56 },
+      { x: 1264, y: 300 },
+      { x: 1000, y: 704 },
+      { x: 280, y: 704 },
+      { x: 16, y: 300 },
+    ];
+    const game = new Game(0, 'play', level);
+    (game.customers as unknown as { spawnTimer: number }).spawnTimer = 1e9;
+    const p = game.players[0];
+    p.angle = -Math.PI / 2 - 1.3; // nearly flat to the left, into the slanted lower-left wall
+    const path = tracePath(game.world, p.muzzle, p.dir, 12, 2);
+    const item = makeItem('grass', 'plain', 0);
+    game.items.add(item, p.muzzle, { x: p.dir.x * 12, y: p.dir.y * 12 });
+    run(game, 6);
+    const end = path[path.length - 1];
+    expect(path.length).toBeGreaterThan(2); // it really bounced
+    expect(Math.hypot(pos(item).x - end.x, pos(item).y - end.y)).toBeLessThan(40);
+  });
+
+  it('a brittle block shatters on a real hit and stops blocking', () => {
+    const level = { ...generateLevel(5), obstacles: [{ kind: 'brittle' as const, x: 640, y: 400, w: 50, h: 28 }], zones: [], blenders: [] };
+    const game = new Game(0, 'play', level);
+    (game.customers as unknown as { spawnTimer: number }).spawnTimer = 1e9;
+    game.items.add(makeItem('potato', 'plain', 0), { x: 640, y: 600 }, { x: 0, y: -15 });
+    run(game, 1);
+    expect(game.drainEvents().some((e) => e.type === 'shatter')).toBe(true);
+    expect(game.world.foams).toHaveLength(0);
+  });
+});
+
+describe('bot', () => {
+  function play(d: Difficulty, seed: number): Game {
+    const game = new Game(0, 'play', generateLevel(seed));
+    const bot = new Bot(game, 1, d, mulberry32(seed));
+    for (let i = 0; i < 60 * ROUND.seconds; i++) game.tick(DT, [IDLE, bot.input(DT)]);
+    return game;
+  }
+
+  it('plays a real round: even easy serves dishes, and hard clearly beats easy', () => {
+    const seeds = [2, 3, 4];
+    const total = (d: Difficulty) => seeds.reduce((s, seed) => s + play(d, seed).players[1].serves, 0);
+    const easy = total('easy');
+    const hard = total('hard');
+    expect(easy).toBeGreaterThanOrEqual(seeds.length * 2);
+    expect(hard).toBeGreaterThan(easy * 1.5);
   });
 });

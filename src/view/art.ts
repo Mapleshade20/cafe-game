@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
-import { FIELD, FOAM, QUEUE, ZONES } from '../sim/config';
+import { CANVAS, FIELD, QUEUE } from '../sim/config';
+import type { Level, ObstacleKind, ZoneKind } from '../sim/level';
 import { makeTexture, type Painter } from './pixel';
 
 // Procedural pixel textures for everything that is specific to this game (stations, plates,
@@ -52,8 +53,6 @@ const A = (v: number) => Math.round(v / 2);
 export function buildTextures(scene: Phaser.Scene): void {
   buildFloor(scene);
   buildOrderStrip(scene);
-  buildZones(scene);
-  buildFoam(scene);
   buildBlender(scene);
   buildPlates(scene);
   buildParticles(scene);
@@ -105,7 +104,6 @@ function buildFloor(scene: Phaser.Scene): void {
 function buildOrderStrip(scene: Phaser.Scene): void {
   const w = A(QUEUE.rect.w);
   const h = A(QUEUE.rect.h);
-  const laneY = A(QUEUE.laneY - QUEUE.rect.y);
   makeTexture(scene, 'strip', w, h, (p) => {
     p.rect(0, 0, w, h, PAL.grass);
     for (let y = 0; y < h; y++) {
@@ -121,9 +119,9 @@ function buildOrderStrip(scene: Phaser.Scene): void {
       const y = Math.floor(hash(i, 10) * h);
       p.px(x, y, PAL.grassLight).px(x - 1, y + 1, PAL.grassLight).px(x + 1, y + 1, PAL.grassLight);
     }
-    // Dirt path the animals walk along (both the queue lane and the exit lane).
-    const top = A(QUEUE.leaveY - QUEUE.rect.y) - 10;
-    const bottom = laneY + 12;
+    // Dirt path under both walking lanes (feet are ~24 px below the body centers).
+    const top = A(QUEUE.laneY[-1] + 24 - QUEUE.rect.y) - 9;
+    const bottom = h - 4;
     for (let x = 0; x < w; x++) {
       const wobT = Math.floor(hash(x >> 2, 1, 21) * 2);
       const wobB = Math.floor(hash(x >> 2, 2, 21) * 2);
@@ -155,72 +153,150 @@ function buildOrderStrip(scene: Phaser.Scene): void {
 
 // ------------------------------------------------------------------ zones
 
-function buildZones(scene: Phaser.Scene): void {
-  const fw = A(ZONES.freeze.w);
-  const fh = A(ZONES.freeze.h);
-  makeTexture(scene, 'zone-freeze', fw, fh, (p) => {
-    p.rrect(0, 0, fw, fh, 3, PAL.iceDeep);
-    p.rrect(1, 1, fw - 2, fh - 2, 3, PAL.ice);
-    p.rrect(2, 2, fw - 4, fh - 4, 2, PAL.iceLight);
-    // Ice slab grid with cracks and glints.
-    for (let x = 12; x < fw - 4; x += 12) p.rect(x, 3, 1, fh - 6, PAL.ice);
-    for (let y = 12; y < fh - 4; y += 12) p.rect(3, y, fw - 6, 1, PAL.ice);
-    for (let i = 0; i < 40; i++) {
-      const x = 3 + Math.floor(hash(i, 50) * (fw - 6));
-      const y = 3 + Math.floor(hash(i, 51) * (fh - 6));
-      p.px(x, y, hash(i, 52) < 0.5 ? PAL.iceWhite : PAL.ice);
-    }
-    for (let i = 0; i < 6; i++) {
-      const x = 6 + Math.floor(hash(i, 53) * (fw - 12));
-      const y = 5 + Math.floor(hash(i, 54) * (fh - 10));
-      p.px(x, y, PAL.white).px(x + 1, y + 1, PAL.white).px(x + 2, y + 2, PAL.iceWhite);
-    }
-    // Snowbank rim.
-    for (let x = 2; x < fw - 2; x += 3) {
-      p.rect(x, 0, 3, 2, PAL.iceWhite);
-      p.rect(x, fh - 2, 3, 2, PAL.iceWhite);
-    }
-  });
-
-  const gw = A(ZONES.grill.w);
-  const gh = A(ZONES.grill.h);
-  // Two frames so the coals can flicker without tinting the whole thing.
-  for (const frame of [0, 1]) {
-    makeTexture(scene, `zone-grill-${frame}`, gw, gh, (p) => {
-      p.rrect(0, 0, gw, gh, 3, PAL.outline);
-      p.rrect(1, 1, gw - 2, gh - 2, 3, PAL.ironLight);
-      p.rrect(2, 2, gw - 4, gh - 4, 2, PAL.ironDark);
-      // Glowing coal bed.
-      for (let y = 4; y < gh - 4; y++) {
-        for (let x = 4; x < gw - 4; x++) {
+/** Zone texture for one size (built on first use). Grill has two frames for flickering coals. */
+export function zoneKey(scene: Phaser.Scene, kind: ZoneKind, ww: number, wh: number, frame = 0): string {
+  const w = A(ww);
+  const h = A(wh);
+  const key = `zone-${kind}-${w}x${h}-${frame}`;
+  if (scene.textures.exists(key)) return key;
+  if (kind === 'freeze') {
+    makeTexture(scene, key, w, h, (p) => {
+      p.rrect(0, 0, w, h, 3, PAL.iceDeep);
+      p.rrect(1, 1, w - 2, h - 2, 3, PAL.ice);
+      p.rrect(2, 2, w - 4, h - 4, 2, PAL.iceLight);
+      for (let x = 12; x < w - 4; x += 12) p.rect(x, 3, 1, h - 6, PAL.ice);
+      for (let y = 12; y < h - 4; y += 12) p.rect(3, y, w - 6, 1, PAL.ice);
+      for (let i = 0; i < (w * h) / 60; i++) {
+        const x = 3 + Math.floor(hash(i, 50) * (w - 6));
+        const y = 3 + Math.floor(hash(i, 51) * (h - 6));
+        p.px(x, y, hash(i, 52) < 0.5 ? PAL.iceWhite : PAL.ice);
+      }
+      for (let x = 2; x < w - 2; x += 3) {
+        p.rect(x, 0, 3, 2, PAL.iceWhite);
+        p.rect(x, h - 2, 3, 2, PAL.iceWhite);
+      }
+    });
+  } else {
+    makeTexture(scene, key, w, h, (p) => {
+      p.rrect(0, 0, w, h, 3, PAL.outline);
+      p.rrect(1, 1, w - 2, h - 2, 3, PAL.ironLight);
+      p.rrect(2, 2, w - 4, h - 4, 2, PAL.ironDark);
+      for (let y = 4; y < h - 4; y++) {
+        for (let x = 4; x < w - 4; x++) {
           const r = hash(x >> 1, y >> 1, 60 + frame);
           p.px(x, y, r < 0.25 ? PAL.coalHot : r < 0.65 ? PAL.coal : PAL.coalDeep);
         }
       }
-      // Iron grate bars on top.
-      for (let x = 5; x < gw - 4; x += 5) {
-        p.rect(x, 3, 2, gh - 6, PAL.iron);
-        p.rect(x, 3, 1, gh - 6, PAL.ironLight);
+      for (let x = 5; x < w - 4; x += 5) {
+        p.rect(x, 3, 2, h - 6, PAL.iron);
+        p.rect(x, 3, 1, h - 6, PAL.ironLight);
       }
-      p.rect(3, 3, gw - 6, 1, PAL.ironLight);
-      p.rect(3, gh - 4, gw - 6, 1, PAL.iron);
+      p.rect(3, 3, w - 6, 1, PAL.ironLight);
+      p.rect(3, h - 4, w - 6, 1, PAL.iron);
     });
   }
+  return key;
 }
 
-// ------------------------------------------------------------------ foam (hay bales)
-
-function buildFoam(scene: Phaser.Scene): void {
-  // All foam blocks share one size today; generate per size in case the config varies.
-  const sizes = new Set(FOAM.blocks.map((b) => `${A(b.w)}x${A(b.h)}`));
-  for (const s of sizes) {
-    const [w, h] = s.split('x').map(Number);
-    makeTexture(scene, `hay-${s}`, w, h, (p) => paintHay(p, w, h));
-  }
+/** Obstacle texture per kind and size: light cushion, hay bale, heavy iron crate, cracked clay pot. */
+export function obstacleKey(scene: Phaser.Scene, kind: ObstacleKind, ww: number, wh: number): string {
+  const w = A(ww);
+  const h = A(wh);
+  const key = `obstacle-${kind}-${w}x${h}`;
+  if (scene.textures.exists(key)) return key;
+  makeTexture(scene, key, w, h, (p) => {
+    if (kind === 'foam') return paintHay(p, w, h);
+    if (kind === 'light') {
+      // Puffy pink cushion with a button tuft.
+      p.rrect(0, 0, w, h, 3, '#a8506a');
+      p.rrect(1, 1, w - 2, h - 2, 3, '#ff9fbd');
+      p.rect(3, 2, w - 6, 1, '#ffd0de');
+      p.rect(3, h - 3, w - 6, 1, '#e77c9c');
+      for (let x = Math.floor(w / 4); x < w - 2; x += Math.floor(w / 4)) p.px(x, Math.floor(h / 2), '#c45a7a');
+      return;
+    }
+    if (kind === 'heavy') {
+      // Dark iron-banded crate: reads as "won't budge".
+      p.rrect(0, 0, w, h, 1, PAL.outline);
+      p.rect(1, 1, w - 2, h - 2, '#5a3a22');
+      for (let y = 3; y < h - 2; y += 4) p.rect(2, y, w - 4, 1, '#4a2e1a');
+      p.rect(1, 1, w - 2, 2, '#6e6e78').rect(1, h - 3, w - 2, 2, '#6e6e78');
+      p.rect(1, 1, 2, h - 2, '#6e6e78').rect(w - 3, 1, 2, h - 2, '#6e6e78');
+      for (const [x, y] of [[2, 2], [w - 3, 2], [2, h - 3], [w - 3, h - 3]]) p.px(x, y, '#c8c8d0');
+      p.rect(3, 3, w - 6, 1, '#7a5230');
+      return;
+    }
+    // Brittle: terracotta block with cracks — one good hit shatters it.
+    p.rrect(0, 0, w, h, 2, PAL.outline);
+    p.rrect(1, 1, w - 2, h - 2, 2, '#d9774a');
+    p.rect(2, 1, w - 4, 1, '#f29a6a');
+    p.rect(2, h - 2, w - 4, 1, '#a8502a');
+    let x = Math.floor(w * 0.3);
+    for (let y = 2; y < h - 2; y++) {
+      p.px(x, y, '#6a2a12');
+      x += hash(x, y, 77) < 0.5 ? 1 : -1;
+    }
+    x = Math.floor(w * 0.7);
+    for (let y = h - 3; y > h / 2; y--) {
+      p.px(x, y, '#6a2a12');
+      x += hash(x, y, 78) < 0.5 ? 1 : -1;
+    }
+  });
+  return key;
 }
 
-export function hayKey(w: number, h: number): string {
-  return `hay-${A(w)}x${A(h)}`;
+/**
+ * Everything outside the level's convex outline: a dark stone surround with a wooden trim along
+ * the walls. Drawn above the animals so they can walk in from under the side walls.
+ */
+export function buildLevelWalls(scene: Phaser.Scene, level: Level, key: string): void {
+  const w = CANVAS.w / 2;
+  const h = CANVAS.h / 2;
+  const cx = level.shape.reduce((s, q) => s + q.x, 0) / level.shape.length;
+  const cy = level.shape.reduce((s, q) => s + q.y, 0) / level.shape.length;
+  const planes = level.shape.map((a, i) => {
+    const b = level.shape[(i + 1) % level.shape.length];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    let n = { x: -(b.y - a.y) / len, y: (b.x - a.x) / len };
+    if (n.x * (cx - a.x) + n.y * (cy - a.y) < 0) n = { x: -n.x, y: -n.y };
+    return { n, c: n.x * a.x + n.y * a.y };
+  });
+  const rgb = (hex: string) => [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+  const stoneA = rgb('#4a3f3a');
+  const stoneB = rgb('#3e3430');
+  const mortar = rgb('#2c2421');
+  const trimDark = rgb(PAL.outline);
+  const trim = rgb(PAL.wood);
+  const trimLight = rgb(PAL.woodLight);
+  makeTexture(scene, key, w, h, (p) => {
+    const img = p.ctx.createImageData(w, h);
+    for (let ay = 0; ay < h; ay++) {
+      for (let ax = 0; ax < w; ax++) {
+        const x = ax * 2 + 1;
+        const y = ay * 2 + 1;
+        let d = -Infinity; // signed distance outside the polygon (px)
+        for (const { n, c } of planes) d = Math.max(d, c - (n.x * x + n.y * y));
+        if (d <= 0 || y < FIELD.y) continue;
+        let col: number[];
+        if (d <= 2) col = trimLight;
+        else if (d <= 8) col = trim;
+        else if (d <= 11) col = trimDark;
+        else {
+          // Staggered stone bricks.
+          const row = Math.floor(ay / 6);
+          const off = row % 2 ? 6 : 0;
+          const edge = ay % 6 === 0 || (ax + off) % 12 === 0;
+          col = edge ? mortar : hash(Math.floor((ax + off) / 12), row, 9) < 0.5 ? stoneA : stoneB;
+        }
+        const i = (ay * w + ax) * 4;
+        img.data[i] = col[0];
+        img.data[i + 1] = col[1];
+        img.data[i + 2] = col[2];
+        img.data[i + 3] = 255;
+      }
+    }
+    p.ctx.putImageData(img, 0, 0);
+  });
 }
 
 function paintHay(p: Painter, w: number, h: number): void {

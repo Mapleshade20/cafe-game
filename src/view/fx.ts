@@ -63,7 +63,7 @@ export class Fx {
         tint: [0xf0506e, 0x3d82f5, 0xffcc3a, 0x5cc25c, 0xb48cff, 0xffffff],
         rotate: { min: 0, max: 360 },
       },
-      DEPTH.floats,
+      DEPTH.overlay + 5,
     );
     this.hearts = add('p-heart', {
       lifespan: { min: 700, max: 1000 },

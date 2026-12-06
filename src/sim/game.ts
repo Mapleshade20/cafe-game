@@ -6,7 +6,8 @@ import type { GameEvent, Surface } from './events';
 import { ItemField, type Item, type PlayerId } from './items';
 import { Player, type PlayerContext, type PlayerInput } from './players';
 import { dishMatches, type Temp } from './recipes';
-import { createWorld, pointBlocked, type World } from './world';
+import { BRITTLE_MIN_SPEED, classicLevel, type Level } from './level';
+import { createWorld, pointBlocked, removeObstacle, type World } from './world';
 
 const { Engine, Events } = Matter;
 
@@ -16,7 +17,8 @@ export type Screen = 'title' | 'countdown' | 'play' | 'results';
 export class Game {
   readonly world: World;
   readonly items: ItemField;
-  readonly blender = new Blender();
+  /** One Blender per level blender, same order as `world.level.blenders`. */
+  readonly blenders: Blender[];
   readonly customers = new Customers();
   readonly players: [Player, Player];
   /** Filled during `tick`, drained by the view (`drainEvents`). */
@@ -35,9 +37,11 @@ export class Game {
   constructor(
     readonly round: number,
     screen: Screen,
+    level: Level = classicLevel(),
   ) {
     this.screen = screen;
-    this.world = createWorld();
+    this.world = createWorld(level);
+    this.blenders = level.blenders.map(() => new Blender());
     this.items = new ItemField(this.world.engine);
     // Sides swap every round so neither player keeps the closer processing zone.
     const slots = round % 2 === 0 ? [0, 1] : [1, 0];
@@ -115,9 +119,11 @@ export class Game {
     }
     for (const { item, at } of this.items.update(this.now)) this.emit({ type: 'despawn', item, at });
 
-    const wasBlending = this.blender.state === 'blending';
-    const out = this.blender.update(dt);
-    if (out) this.eject(out, wasBlending);
+    this.blenders.forEach((blender, i) => {
+      const wasBlending = blender.state === 'blending';
+      const out = blender.update(dt);
+      if (out) this.eject(i, out, wasBlending);
+    });
 
     this.customers.update(dt, this.elapsed, this.items.list, {
       onClaim: (c, item) => this.emit({ type: 'claim', customer: c, item }),
@@ -145,16 +151,27 @@ export class Game {
     const other = itemA ? b : a;
     const w = this.world;
 
-    if (other === w.freezeSensor) return this.setTemp(item, 'iced');
-    if (other === w.grillSensor) return this.setTemp(item, 'grilled');
-    if (other === w.blenderIntake) {
-      this.deferred.push(() => this.absorb(item));
+    const zone = w.zones.find((z) => z.body === other);
+    if (zone) return this.setTemp(item, zone.kind === 'freeze' ? 'iced' : 'grilled');
+    const intake = w.blenderIntakes.indexOf(other);
+    if (intake >= 0) {
+      this.deferred.push(() => this.absorb(intake, item));
       return;
     }
     // collisionStart fires before the solver, so this is the impact speed.
-    const surface: Surface = itemA && itemB ? 'item' : w.foams.includes(other) ? 'foam' : other === w.blenderBody ? 'blender' : 'wall';
+    const speed = Matter.Body.getSpeed(item.body!);
+    const obstacle = w.obstacles.find((o) => o.body === other);
+    const surface: Surface = itemA && itemB ? 'item' : obstacle ? 'foam' : w.blenderBodies.includes(other) ? 'blender' : 'wall';
     const at = { ...item.body!.position };
-    this.emit({ type: 'hit', item, at, normal: { x: normal.x, y: normal.y }, speed: Matter.Body.getSpeed(item.body!), surface, bodyId: other.id });
+    this.emit({ type: 'hit', item, at, normal: { x: normal.x, y: normal.y }, speed, surface, bodyId: other.id, obstacle: obstacle?.kind });
+    if (obstacle && obstacle.kind === 'brittle' && speed >= BRITTLE_MIN_SPEED && --obstacle.hitsLeft <= 0) {
+      this.deferred.push(() => {
+        if (!w.obstacles.includes(obstacle)) return;
+        const pos = { ...obstacle.body.position };
+        removeObstacle(w, obstacle.body);
+        this.emit({ type: 'shatter', bodyId: obstacle.body.id, at: pos });
+      });
+    }
   }
 
   private setTemp(item: Item, temp: Temp & ('iced' | 'grilled')): void {
@@ -163,18 +180,21 @@ export class Game {
     this.emit({ type: 'temp', item, temp, at: { ...item.body!.position } });
   }
 
-  private absorb(item: Item): void {
-    if (!item.body || !this.blender.canAccept) return; // full: the solid shell bounces it away
+  private absorb(index: number, item: Item): void {
+    const blender = this.blenders[index];
+    if (!item.body || !blender.canAccept) return; // full: the solid shell bounces it away
     const at = { ...item.body.position };
     this.items.remove(item);
-    this.blender.insert(item);
-    this.emit({ type: 'absorb', item, at });
+    blender.insert(item);
+    this.emit({ type: 'absorb', item, at, blender: index });
   }
 
-  private eject(item: Item, blended: boolean): void {
+  private eject(index: number, item: Item, blended: boolean): void {
     // Slide out toward the staff stations, starting just outside the intake ring so the product
     // isn't sucked straight back in.
-    const { center, radius, intakeMargin } = BLENDER;
+    const center = this.world.level.blenders[index];
+    const radius = this.world.level.blenderRadius;
+    const { intakeMargin } = BLENDER;
     const [a, b] = STAFF.slots.map((s) => s.anchor);
     const dx = (a.x + b.x) / 2 - center.x;
     const dy = (a.y + b.y) / 2 - center.y;
@@ -182,7 +202,7 @@ export class Game {
     const off = radius + intakeMargin + ITEM.radius + 2;
     const pos = { x: center.x + (dx / len) * off, y: center.y + (dy / len) * off };
     this.items.add(item, pos, { x: (dx / len) * BLENDER.ejectSpeed, y: (dy / len) * BLENDER.ejectSpeed });
-    this.emit({ type: 'eject', item, at: pos, blended });
+    this.emit({ type: 'eject', item, at: pos, blended, blender: index });
   }
 
   /** Called by the customer the moment it reaches the dish it walked over to. */

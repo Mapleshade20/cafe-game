@@ -31,6 +31,7 @@ export class Hud {
     scene: Phaser.Scene,
     private game: Game,
     private onTick: (secondsLeft: number) => void,
+    solo = false,
   ) {
     buildHudTextures(scene);
     artImage(scene, 0, 0, 'hud-board').setOrigin(0).setDepth(DEPTH.hud);
@@ -44,7 +45,7 @@ export class Hud {
       const portrait = scene.add.image(snap(x0), snap(28), CHAR.key(id), charFrame('down', 0)).setScale(ART * CHAR.scale).setDepth(DEPTH.hud + 2);
       const crown = artImage(scene, x0, 6, 'crown').setDepth(DEPTH.hud + 3).setVisible(false);
       scene.add
-        .text(snap(x0 + sx * 34), 18, `P${id + 1}`, { fontFamily: FONT.pixel, fontSize: '16px', color: css(color) })
+        .text(snap(x0 + sx * 34), 18, solo ? (id === 0 ? 'YOU' : 'BOT') : `P${id + 1}`, { fontFamily: FONT.pixel, fontSize: '16px', color: css(color) })
         .setOrigin(left ? 0 : 1, 0.5)
         .setShadow(ART, ART, '#3b2a20', 0, false, true)
         .setDepth(DEPTH.hud + 1);

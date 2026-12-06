@@ -1,6 +1,8 @@
 import Phaser from 'phaser';
 import { onKey, readInputs } from '../input';
-import { BLENDER, PHYSICS } from '../sim/config';
+import { Bot } from '../sim/ai';
+import { PHYSICS } from '../sim/config';
+import { generateLevel } from '../sim/level';
 import type { Customer } from '../sim/customers';
 import type { GameEvent } from '../sim/events';
 import { Game, type Screen } from '../sim/game';
@@ -16,6 +18,7 @@ import { Overlays } from './overlays';
 import { artImage, snap } from './pixel';
 import { PlayerView } from './players';
 import { LIQUID, Stage } from './stage';
+import { settings } from './settings';
 import { COLORS, DEPTH } from './theme';
 
 const STEP = PHYSICS.stepMs / 1000;
@@ -50,13 +53,21 @@ export class PlayScene extends Phaser.Scene {
   /** Last rendered charge per player, to fire the charge-start / fully-charged sounds. */
   private lastCharge: (number | null)[] = [null, null];
   private unsubscribe: (() => void) | null = null;
+  private bot: Bot | null = null;
+  private seed = 0;
+  /** Pause freezes the simulation; overlays and music keep running. */
+  paused = false;
 
   constructor() {
     super('play');
   }
 
-  init(data: { round?: number; screen?: Screen }): void {
-    this.sim = new Game(data.round ?? 0, data.screen ?? 'title');
+  init(data: { round?: number; screen?: Screen; seed?: number }): void {
+    // A fresh random level every round; a mid-round restart (R) passes the same seed back.
+    this.seed = data.seed ?? Math.floor(Math.random() * 2 ** 31);
+    this.sim = new Game(data.round ?? 0, data.screen ?? 'title', generateLevel(this.seed));
+    this.bot = settings.mode === '1p' ? new Bot(this.sim, 1, settings.difficulty) : null;
+    this.paused = false;
     this.acc = 0;
     this.hitStop = 0;
     this.prevItems.clear();
@@ -73,8 +84,8 @@ export class PlayScene extends Phaser.Scene {
     this.stage = new Stage(this, this.sim, audio.loop('blender-run', 0.25));
     this.playerViews = this.sim.players.map((p) => new PlayerView(this, p));
     this.customers = new CustomerViews(this);
-    this.hud = new Hud(this, this.sim, (s) => audio!.play('countdown-beep', { volume: 0.25, rate: s <= 3 ? 1.5 : 1.2 }));
-    this.overlays = new Overlays(this, this.sim);
+    this.hud = new Hud(this, this.sim, (s) => audio!.play('countdown-beep', { volume: 0.25, rate: s <= 3 ? 1.5 : 1.2 }), this.bot !== null);
+    this.overlays = new Overlays(this, this.sim, this.bot !== null);
 
     if (this.sim.screen === 'title') audio.playMusic('title-loop', 0.3);
 
@@ -88,15 +99,37 @@ export class PlayScene extends Phaser.Scene {
   private onKey(code: string): void {
     const g = this.sim;
     if (code === 'KeyM') audio?.toggleMute();
-    if (g.screen === 'title' && code === 'Space') {
-      g.screen = 'countdown';
-      audio?.play('ui-click');
-    } else if (code === 'KeyR' && g.screen === 'results') {
-      this.scene.restart({ round: g.round + 1, screen: 'countdown' });
-    } else if (code === 'KeyR' && (g.screen === 'play' || g.screen === 'countdown')) {
-      // Mid-round restart for when the field gets jammed: same sides.
-      this.scene.restart({ round: g.round, screen: 'countdown' });
+    if (g.screen === 'title') {
+      const action = this.overlays.menuKey(code);
+      if (action) audio?.play('ui-click', { rate: action === 'start' ? 0.8 : 1.2 });
+      // The bot (or not) is chosen on the home screen, so start a fresh scene with that mode.
+      if (action === 'start') this.scene.restart({ round: 0, screen: 'countdown' });
+      return;
     }
+    const inRound = g.screen === 'play' || g.screen === 'countdown';
+    if (inRound && (code === 'KeyP' || code === 'Escape')) {
+      this.paused = !this.paused;
+      this.overlays.setPaused(this.paused);
+      audio?.play('ui-click');
+      return;
+    }
+    if (code === 'KeyR' && g.screen === 'results') {
+      this.scene.restart({ round: g.round + 1, screen: 'countdown' });
+    } else if (code === 'KeyR' && inRound) {
+      // Mid-round restart for when the field gets jammed: same sides, same level.
+      this.scene.restart({ round: g.round, screen: 'countdown', seed: this.seed });
+    } else if ((code === 'KeyH' && (this.paused || g.screen === 'results')) || (code === 'Escape' && g.screen === 'results')) {
+      audio?.playMusic('title-loop', 0.3);
+      this.scene.restart({ screen: 'title' });
+    }
+  }
+
+  private inputs(): ReturnType<typeof readInputs> {
+    const [a, b] = readInputs();
+    if (!this.bot) return [a, b];
+    // Solo: either key set drives P1, the bot drives P2.
+    const p1 = { turn: Math.sign(a.turn + b.turn), throwHeld: a.throwHeld || b.throwHeld, hook: a.hook || b.hook, cycle: a.cycle || b.cycle };
+    return [p1, this.bot.input(STEP)];
   }
 
   update(_time: number, deltaMs: number): void {
@@ -104,13 +137,15 @@ export class PlayScene extends Phaser.Scene {
     const time = this.time.now / 1000;
     const g = this.sim;
 
-    if (this.hitStop > 0) {
+    if (this.paused) {
+      readInputs(); // swallow presses made while paused
+    } else if (this.hitStop > 0) {
       this.hitStop -= dt;
     } else {
       this.acc += Math.min(0.25, dt);
       while (this.acc >= STEP) {
         this.capture();
-        g.tick(STEP, readInputs());
+        g.tick(STEP, this.inputs());
         this.acc -= STEP;
       }
     }
@@ -137,9 +172,12 @@ export class PlayScene extends Phaser.Scene {
     }
 
     // Blender contents orbit inside the jar.
-    g.blender.contents.forEach((item, i) => {
-      const a = time * (g.blender.state === 'blending' ? 14 : 2) + i * Math.PI;
-      this.items.place(item, BLENDER.center.x + Math.cos(a) * 8, BLENDER.center.y + Math.sin(a) * 8, DEPTH.blender + 2, 0.5);
+    g.blenders.forEach((blender, b) => {
+      const c = g.world.level.blenders[b];
+      blender.contents.forEach((item, i) => {
+        const a = time * (blender.state === 'blending' ? 14 : 2) + i * Math.PI;
+        this.items.place(item, c.x + Math.cos(a) * 8, c.y + Math.sin(a) * 8, DEPTH.blender + 2, 0.5);
+      });
     });
 
     this.playerViews.forEach((v, i) => {
@@ -188,15 +226,21 @@ export class PlayScene extends Phaser.Scene {
         fx.flash(0xfff4dc, 0.25);
         a.playMusic('game-loop', 0.32);
         break;
-      case 'timeUp':
+      case 'timeUp': {
         a.play('time-up', { volume: 0.7 });
-        this.time.delayedCall(700, () => a.play('win-jingle', { volume: 0.6 }));
-        this.overlays.showResults();
-        for (let i = 0; i < 4; i++) {
-          this.time.delayedCall(i * 250, () => fx.burst(fx.confetti, { x: 240 + i * 260, y: 360 }, 40));
-        }
+        const w = this.sim.winner;
+        const tint = w === null ? [0xffcc3a, 0xffffff] : [COLORS.players[w], 0xffcc3a, 0xffffff];
+        this.overlays.showResults(() => {
+          a.play('win-jingle', { volume: 0.7 });
+          fx.shake(10, 260);
+          fx.flash(0xffffff, 0.5, 220);
+          for (let i = 0; i < 6; i++) {
+            this.time.delayedCall(i * 180, () => fx.burst(fx.confetti, { x: 160 + i * 192, y: 120 }, 36, tint));
+          }
+        });
         a.playMusic('title-loop', 0.25);
         break;
+      }
       case 'throw': {
         a.play('throw', { rate: 0.85 + e.power * 0.5, jitter: 0.05, volume: 0.4 + e.power * 0.3 });
         this.playerViews[e.player].onThrow(e.power);
@@ -221,14 +265,17 @@ export class PlayScene extends Phaser.Scene {
         const k = Math.min(1, e.speed / 14);
         if (e.speed < 0.8) break;
         this.items.peek(e.item)?.hit(e.normal.x, e.normal.y, k);
-        if (e.surface === 'foam') {
-          a.play('bounce-foam', { volume: 0.2 + k * 0.4, jitter: 0.1, minGapMs: 60 });
+        if (e.surface === 'foam' && e.obstacle !== 'heavy') {
+          a.play(e.obstacle === 'brittle' ? 'bounce-wall' : 'bounce-foam', { volume: 0.2 + k * 0.4, jitter: 0.1, minGapMs: 60 });
           this.stage.kickHay(e.bodyId, 0.4 + k * 0.6);
           fx.burst(fx.dust, e.at, 2 + Math.round(k * 5), [0xf5d673, 0xe0b245]);
         } else {
           a.play('bounce-wall', { volume: 0.1 + k * 0.4, jitter: 0.12, minGapMs: 45, rate: e.surface === 'item' ? 1.3 : 1 });
           fx.burst(fx.dust, e.at, 1 + Math.round(k * 4), [0xf3e6cc, 0xffffff]);
-          if (e.surface === 'blender') this.stage.kickBlender(0.3 + k * 0.5);
+          if (e.surface === 'blender') {
+            const i = this.sim.world.blenderBodies.findIndex((b) => b.id === e.bodyId);
+            this.stage.kickBlender(i, 0.3 + k * 0.5);
+          }
         }
         if (k > 0.8) fx.shake(2, 60);
         break;
@@ -249,20 +296,28 @@ export class PlayScene extends Phaser.Scene {
       case 'absorb':
         a.play('blender-in', { volume: 0.6, jitter: 0.08 });
         fx.burst(fx.juice, e.at, 10, isRawBase(e.item.base) ? LIQUID[e.item.base as RawBase] : 0x9c8b6a);
-        this.stage.kickBlender(1);
+        this.stage.kickBlender(e.blender, 1);
         break;
       case 'eject': {
         a.play('blender-out', { volume: 0.7 });
         const s = this.items.peek(e.item) ?? this.items.get(e.item);
         s.pop = 1;
         fx.burst(fx.juice, e.at, 12, 0xffffff);
-        this.stage.kickBlender(1);
+        this.stage.kickBlender(e.blender, 1);
         if (e.blended) {
           fx.burst(fx.sparkle, e.at, 8);
           fx.float(e.at.x, e.at.y - 30, BASE_INFO[e.item.base].name, e.item.base === 'goop' ? 0x9c8b6a : 0xfff4dc);
         }
         break;
       }
+      case 'shatter':
+        a.play('despawn', { volume: 0.7, rate: 0.6 });
+        a.play('bounce-wall', { volume: 0.6, rate: 0.7 });
+        this.stage.shatter(e.bodyId);
+        fx.burst(fx.juice, e.at, 22, [0xd9774a, 0xa8502a, 0xf29a6a]);
+        fx.burst(fx.dust, e.at, 10);
+        fx.shake(4, 120);
+        break;
       case 'despawn':
         a.play('despawn', { volume: 0.2 });
         fx.burst(fx.dust, e.at, 6);

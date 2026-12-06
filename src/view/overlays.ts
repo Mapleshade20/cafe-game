@@ -1,16 +1,17 @@
 import Phaser from 'phaser';
 import { CANVAS } from '../sim/config';
 import type { Game } from '../sim/game';
-import { ANIMALS, ANIMAL_KINDS } from '../sim/recipes';
+import { ANIMAL_KINDS } from '../sim/recipes';
 import { PAL } from './art';
-import { ANIMAL_SHEETS, CHAR, charFrame } from './chars';
+import { ANIMAL_SHEETS } from './chars';
 import { fmtMoney } from './hud';
-import { foodKey } from './items';
 import { ART, artImage, makeTexture, snap } from './pixel';
+import { DIFFICULTIES, settings } from './settings';
 import { COLORS, DEPTH, FONT, css } from './theme';
 
 const CX = CANVAS.w / 2;
 const CY = CANVAS.h / 2;
+const INK = '#5a3a22';
 
 function text(scene: Phaser.Scene, x: number, y: number, s: string, size: number, color = '#fff4dc', font = FONT.pixel) {
   return scene.add
@@ -19,7 +20,11 @@ function text(scene: Phaser.Scene, x: number, y: number, s: string, size: number
     .setShadow(ART, ART, '#3b2a20', 0, false, true);
 }
 
-/** Wooden 9-slice-ish panel built at the exact size (pixel-perfect, no scaling seams). */
+function plain(scene: Phaser.Scene, x: number, y: number, s: string, color = INK, size = 16, originX = 0.5) {
+  return scene.add.text(snap(x), snap(y), s, { fontFamily: FONT.pixel, fontSize: `${size}px`, color }).setOrigin(originX, 0.5);
+}
+
+/** Wooden panel built at the exact size (pixel-perfect, no scaling seams). */
 function panel(scene: Phaser.Scene, key: string, w: number, h: number): void {
   if (scene.textures.exists(key)) return;
   makeTexture(scene, key, w, h, (p) => {
@@ -28,93 +33,149 @@ function panel(scene: Phaser.Scene, key: string, w: number, h: number): void {
     p.rrect(3, 3, w - 6, h - 6, 3, PAL.wood);
     p.rrect(5, 5, w - 10, h - 10, 2, '#f6e7c8');
     p.rect(6, 5, w - 12, 1, '#fffaf0');
-    // Corner nails.
     for (const [x, y] of [[2, 2], [w - 3, 2], [2, h - 3], [w - 3, h - 3]]) p.px(x, y, PAL.woodHi);
   });
 }
 
 function keycap(scene: Phaser.Scene, x: number, y: number, label: string): Phaser.GameObjects.GameObject[] {
-  const wide = label.length > 1;
-  const img = artImage(scene, x, y, wide ? 'keycap-wide' : 'keycap');
-  const t = scene.add.text(snap(x), snap(y - 2), label, { fontFamily: FONT.pixel, fontSize: '16px', color: '#3b2a20' }).setOrigin(0.5);
+  const img = artImage(scene, x, y, label.length > 1 ? 'keycap-wide' : 'keycap');
+  const t = scene.add.text(snap(x), snap(y - 2), label, { fontFamily: FONT.pixel, fontSize: '16px', color: '#ffffff' }).setOrigin(0.5);
   return [img, t];
 }
+
+/** Key cards for the home screen and the pause menu. Solo play accepts both key sets for P1. */
+function controls(scene: Phaser.Scene, y: number, solo: boolean): Phaser.GameObjects.GameObject[] {
+  const parts: Phaser.GameObjects.GameObject[] = [];
+  const rows: [string, string[], string[]][] = [
+    ['aim', ['A', 'D'], ['←', '→']],
+    ['hold, release: throw', ['W'], ['↑']],
+    ['hook', ['S'], ['↓']],
+    ['swap food', ['Q'], ['/']],
+  ];
+  const cols = solo
+    ? [{ x: CX - 230, label: 'YOU  (either key set)', color: COLORS.players[0] }]
+    : [
+        { x: CX - 340, label: 'P1', color: COLORS.players[0] },
+        { x: CX + 30, label: 'P2', color: COLORS.players[1] },
+      ];
+  cols.forEach((col, ci) => {
+    parts.push(text(scene, col.x + 8, y, col.label, 16, css(col.color)).setOrigin(0, 0.5));
+    rows.forEach(([label, k1, k2], j) => {
+      const yy = y + 28 + j * 26;
+      const keys = solo ? [...k1, ...k2] : ci === 0 ? k1 : k2;
+      keys.forEach((k, n) => parts.push(...keycap(scene, col.x + 20 + n * 30, yy, k)));
+      parts.push(plain(scene, col.x + 20 + Math.max(2, keys.length) * 30 + 4, yy - 2, label, INK, 16, 0));
+    });
+  });
+  return parts;
+}
+
+export type MenuAction = 'move' | 'start' | null;
 
 export class Overlays {
   private title: Phaser.GameObjects.Container;
   private results: Phaser.GameObjects.Container | null = null;
+  private pause: Phaser.GameObjects.Container;
   private dim: Phaser.GameObjects.Rectangle;
   private countdownText: Phaser.GameObjects.Text;
   private titleAnimals: Phaser.GameObjects.Sprite[] = [];
   private prompt: Phaser.GameObjects.Text;
+  private menuRows: { t: Phaser.GameObjects.Text; mode: '1p' | '2p' }[] = [];
+  private diffText!: Phaser.GameObjects.Text;
+  private hint: Phaser.GameObjects.Text;
+  private paused = false;
 
   constructor(
     private scene: Phaser.Scene,
     private game: Game,
+    private solo: boolean,
   ) {
-    this.dim = scene.add.rectangle(CX, CY, CANVAS.w, CANVAS.h, 0x1a1210, 0.55).setDepth(DEPTH.overlay);
+    this.dim = scene.add.rectangle(CX, CY, CANVAS.w, CANVAS.h, 0x1a1210, 0.6).setDepth(DEPTH.overlay);
     this.title = this.buildTitle();
-    this.prompt = text(scene, CX, 556, 'PRESS SPACE TO OPEN THE CAFE!', 32, css(COLORS.gold), FONT.title).setDepth(DEPTH.overlay + 2);
+    this.prompt = text(scene, CX, 590, 'SPACE / ENTER TO START', 32, css(COLORS.gold), FONT.title).setDepth(DEPTH.overlay + 2);
     this.countdownText = text(scene, CX, CY - 20, '', 128, '#fff4dc', FONT.pixel).setDepth(DEPTH.overlay + 2).setVisible(false);
+    this.pause = this.buildPause();
+    // Always-visible reminder on the bottom wall.
+    this.hint = plain(scene, CX, CANVAS.h - 8, 'P / ESC: pause & controls    M: mute', '#e8d2a8').setDepth(DEPTH.hud);
   }
 
   private buildTitle(): Phaser.GameObjects.Container {
     const s = this.scene;
     const parts: Phaser.GameObjects.GameObject[] = [];
-    panel(s, 'title-panel', 380, 254);
-    parts.push(artImage(s, CX, 334, 'title-panel'));
-    parts.push(text(s, CX, 116, 'ZOO CAFE', 64, '#ffcc3a', FONT.title));
-    parts.push(text(s, CX, 164, 'THROW KITCHEN', 32, '#fff4dc', FONT.title));
+    panel(s, 'title-panel', 400, 284);
+    parts.push(artImage(s, CX, 336, 'title-panel'));
+    parts.push(text(s, CX, 100, 'ZOO CAFE', 64, '#ffcc3a', FONT.title));
+    parts.push(text(s, CX, 146, 'THROW KITCHEN', 32, '#fff4dc', FONT.title));
 
-    // Menu strip: each animal with its 1-star dish.
+    // Animals hopping around the menu.
+    const spots = [CX - 300, CX + 300, CX + 230];
     ANIMAL_KINDS.forEach((kind, i) => {
-      const x = CX - 220 + i * 220;
-      const sheet = ANIMAL_SHEETS[kind];
-      const a = s.add.sprite(snap(x - 30), 262, sheet.key, 0).setScale(ART).setOrigin(0.5, 1);
+      const a = s.add.sprite(snap(spots[i]), 262, ANIMAL_SHEETS[kind].key, 0).setScale(ART).setOrigin(0.5, 1);
       a.play(`${kind}-idle`);
+      if (i > 0) a.setFlipX(true);
       this.titleAnimals.push(a);
       parts.push(a);
-      const dish = ANIMALS[kind].menu[0];
-      parts.push(artImage(s, x + 34, 234, `plate-${dish.temp}`));
-      parts.push(artImage(s, x + 34, 232, foodKey(dish.base)));
-      parts.push(artImage(s, x + 48, 220, `badge-${dish.temp}`));
-      parts.push(s.add.text(snap(x), 280, ANIMALS[kind].name, { fontFamily: FONT.pixel, fontSize: '16px', color: '#a0522d' }).setOrigin(0.5));
-      parts.push(s.add.text(snap(x), 298, `wants ${dish.name}`, { fontFamily: FONT.pixel, fontSize: '16px', color: '#5a3a22' }).setOrigin(0.5));
     });
+
+    const solo = text(s, CX, 200, '', 32, '#fff4dc', FONT.title);
+    this.diffText = text(s, CX, 236, '', 16, '#fff4dc');
+    const duo = text(s, CX, 276, '', 32, '#fff4dc', FONT.title);
+    this.menuRows = [
+      { t: solo, mode: '1p' },
+      { t: duo, mode: '2p' },
+    ];
+    parts.push(solo, this.diffText, duo);
+    parts.push(plain(s, CX, 312, 'W/S ↑/↓ choose    A/D ←/→ bot difficulty', '#a0522d'));
 
     const how = [
-      'Throw food through FREEZE or GRILL, or blend two in the BLENDER.',
-      'Land the dish in the garden: the animal that ordered it walks over and pays you.',
-      'Your rim color = your tip. Shared dishes split the tip. Grumpy animals cost both.',
+      'Throw food through FREEZE / GRILL, or blend two in a BLENDER.',
+      'Land the dish in the garden: the animal that ordered it walks over and pays.',
+      'Your rim color = your tip. Shared dishes split it. Grumpy animals cost both.',
     ];
-    how.forEach((line, i) => parts.push(s.add.text(CX, snap(326 + i * 22), line, { fontFamily: FONT.pixel, fontSize: '16px', color: '#5a3a22' }).setOrigin(0.5)));
-
-    // Controls, one card per player.
-    const controls: [string[], string][] = [
-      [['A', 'D'], 'aim'],
-      [['W'], 'hold: charge, release: throw'],
-      [['S'], 'hook'],
-      [['Q'], 'swap food'],
-    ];
-    const controls2: [string[], string][] = [
-      [['←', '→'], 'aim'],
-      [['↑'], 'hold: charge, release: throw'],
-      [['↓'], 'hook'],
-      [['/'], 'swap food'],
-    ];
-    [controls, controls2].forEach((rows, id) => {
-      const x0 = id === 0 ? CX - 340 : CX + 40;
-      parts.push(
-        s.add.image(snap(x0 + 22), 404, CHAR.key(id), charFrame('down', 0)).setScale(ART * CHAR.scale),
-        text(s, x0 + 60, 404, `P${id + 1}`, 16, css(COLORS.players[id])),
-      );
-      rows.forEach(([keys, label], j) => {
-        const y = 434 + j * 26;
-        keys.forEach((k, n) => parts.push(...keycap(s, x0 + 22 + n * 30, y, k)));
-        parts.push(s.add.text(snap(x0 + 80), snap(y - 2), label, { fontFamily: FONT.pixel, fontSize: '16px', color: '#5a3a22' }).setOrigin(0, 0.5));
-      });
-    });
+    how.forEach((line, i) => parts.push(plain(s, CX, 344 + i * 22, line)));
+    parts.push(...controls(s, 428, false));
     return s.add.container(0, 0, parts).setDepth(DEPTH.overlay + 1);
+  }
+
+  private buildPause(): Phaser.GameObjects.Container {
+    const s = this.scene;
+    panel(s, 'pause-panel', 400, 220);
+    const parts: Phaser.GameObjects.GameObject[] = [artImage(s, CX, CY, 'pause-panel')];
+    parts.push(text(s, CX, 180, 'PAUSED', 64, '#ffcc3a', FONT.title));
+    parts.push(...controls(s, 262, this.solo));
+    parts.push(plain(s, CX, 410, 'Throw → FREEZE / GRILL / BLENDER → land it in the garden → the animal pays.'));
+    parts.push(plain(s, CX, 434, 'Pink cushions fly, hay bales slide, iron crates barely move, clay blocks shatter.'));
+    parts.push(text(s, CX, 500, 'P / ESC  resume      R  restart      H  home', 16, '#ffcc3a'));
+    return s.add.container(0, 0, parts).setDepth(DEPTH.overlay + 3).setVisible(false);
+  }
+
+  setPaused(on: boolean): void {
+    this.paused = on;
+    this.pause.setVisible(on);
+    if (on) {
+      this.pause.setScale(0.9).setAlpha(0);
+      this.pause.setPosition(CX * 0.1, CY * 0.1);
+      this.scene.tweens.add({ targets: this.pause, scale: 1, x: 0, y: 0, alpha: 1, duration: 140, ease: 'Back.out' });
+    }
+  }
+
+  /** Home-screen navigation. */
+  menuKey(code: string): MenuAction {
+    const up = code === 'KeyW' || code === 'ArrowUp';
+    const down = code === 'KeyS' || code === 'ArrowDown';
+    const left = code === 'KeyA' || code === 'ArrowLeft';
+    const right = code === 'KeyD' || code === 'ArrowRight';
+    if (up || down) {
+      settings.mode = settings.mode === '1p' ? '2p' : '1p';
+      return 'move';
+    }
+    if ((left || right) && settings.mode === '1p') {
+      const i = DIFFICULTIES.indexOf(settings.difficulty);
+      settings.difficulty = DIFFICULTIES[(i + (right ? 1 : DIFFICULTIES.length - 1)) % DIFFICULTIES.length];
+      return 'move';
+    }
+    if (code === 'Space' || code === 'Enter') return 'start';
+    return null;
   }
 
   /** Countdown number: big punchy pop per beat. */
@@ -126,43 +187,67 @@ export class Overlays {
     this.scene.tweens.add({ targets: t, alpha: 0, delay: label === 'GO!' ? 500 : 700, duration: 250 });
   }
 
-  showResults(): void {
+  /** Big winner reveal: sunburst, slammed headline, crown drop, money count-up. `onSlam` = impact juice. */
+  showResults(onSlam: () => void): void {
     if (this.results) return;
     const s = this.scene;
     const g = this.game;
-    const parts: Phaser.GameObjects.GameObject[] = [];
-    panel(s, 'results-panel', 320, 220);
-    parts.push(artImage(s, CX, CY, 'results-panel'));
     const w = g.winner;
-    const headline = w === null ? "IT'S A TIE!" : `P${w + 1} WINS!`;
-    parts.push(text(s, CX, 172, "TIME'S UP!", 32, '#fff4dc', FONT.title));
-    const head = text(s, CX, 230, headline, 64, w === null ? '#ffcc3a' : css(COLORS.players[w]), FONT.title);
-    parts.push(head);
-    g.players.forEach((p, id) => {
-      const x = CX + (id === 0 ? -150 : 150);
-      const winner = w === id;
-      parts.push(artImage(s, x, 320, `face-${id}`));
-      if (winner) parts.push(artImage(s, x, 268, 'crown').setScale(ART * 2));
-      parts.push(text(s, x, 388, `P${id + 1}`, 16, css(COLORS.players[id])));
-      const money = text(s, x, 420, '$0', 32, '#5a3a22').setShadow(0, 0, '#000', 0);
+    const name = (id: number) => (this.solo ? (id === 0 ? 'YOU' : `BOT (${settings.difficulty.toUpperCase()})`) : `P${id + 1}`);
+    const winColor = w === null ? COLORS.gold : COLORS.players[w];
+    const parts: Phaser.GameObjects.GameObject[] = [];
+
+    buildRays(s);
+    const rays = artImage(s, CX, 300, 'rays').setTint(winColor).setAlpha(0).setScale(0.2);
+    parts.push(rays);
+    s.tweens.add({ targets: rays, alpha: 0.5, scale: ART * 1.3, duration: 700, ease: 'Cubic.out' });
+    s.tweens.add({ targets: rays, angle: 360, duration: 18000, repeat: -1 });
+
+    const ids = w === null ? [0, 1] : [w, 1 - w];
+    ids.forEach((id, n) => {
+      const tie = w === null;
+      const isWinner = w === id;
+      const x = tie ? CX + (n === 0 ? -180 : 180) : isWinner ? CX : CX + (g.players[0] === g.players[id] ? -400 : 400);
+      const y = isWinner || tie ? 300 : 440;
+      const scale = isWinner ? ART * 2 : tie ? ART * 1.5 : ART;
+      const face = artImage(s, x, y, `face-${id}`).setScale(0);
+      s.tweens.add({ targets: face, scale, duration: 450, delay: isWinner ? 450 : 200, ease: 'Back.out' });
+      if (!isWinner && !tie) face.setTint(0x8a8a8a);
+      parts.push(face);
+      const dy = isWinner ? 104 : tie ? 80 : 60;
+      parts.push(text(s, x, y + dy, name(id), isWinner ? 32 : 16, css(COLORS.players[id])));
+      const money = text(s, x, y + dy + (isWinner ? 40 : 30), '$0', isWinner ? 64 : 32, '#fff4dc');
       parts.push(money);
-      parts.push(s.add.text(snap(x), 452, `${p.serves} dishes served`, { fontFamily: FONT.pixel, fontSize: '16px', color: '#7a5a3a' }).setOrigin(0.5));
+      parts.push(plain(s, x, y + dy + (isWinner ? 84 : 58), `${g.players[id].serves} dishes served`, '#e8d2a8'));
       const counter = { v: 0 };
-      s.tweens.add({
-        targets: counter,
-        v: p.money,
-        duration: 1200,
-        delay: 400,
-        ease: 'Cubic.out',
-        onUpdate: () => money.setText(fmtMoney(counter.v)),
-      });
+      s.tweens.add({ targets: counter, v: g.players[id].money, duration: 1400, delay: 600, ease: 'Cubic.out', onUpdate: () => money.setText(fmtMoney(counter.v)) });
+      if (isWinner) {
+        const crown = artImage(s, x, -80, 'crown').setScale(ART * 3);
+        parts.push(crown);
+        s.tweens.add({ targets: crown, y: y - 96, duration: 700, delay: 1000, ease: 'Bounce.out' });
+        s.tweens.add({ targets: crown, angle: { from: -6, to: 6 }, duration: 700, yoyo: true, repeat: -1, delay: 1700, ease: 'Sine.inOut' });
+      } else if (!tie) {
+        parts.push(artImage(s, x + 48, y - 44, 'emote-angry'));
+      }
     });
-    parts.push(text(s, CX, 532, 'Press R for the next round (sides swap)', 16, '#a0522d').setShadow(0, 0, '#000', 0));
-    this.results = s.add.container(0, 0, parts).setDepth(DEPTH.overlay + 1);
-    this.results.setScale(0.6).setAlpha(0);
-    this.results.setPosition(CX * 0.4, CY * 0.4);
-    s.tweens.add({ targets: this.results, scale: 1, x: 0, y: 0, alpha: 1, duration: 420, ease: 'Back.out' });
-    s.tweens.add({ targets: head, angle: { from: -4, to: 4 }, duration: 600, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+
+    const headline = w === null ? "IT'S A TIE!" : this.solo ? (w === 0 ? 'YOU WIN!' : 'BOT WINS!') : `P${w + 1} WINS!`;
+    const head = text(s, CX, 110, headline, 64, css(winColor), FONT.title).setScale(5).setAlpha(0);
+    parts.push(head);
+    s.tweens.add({
+      targets: head,
+      scale: 1.3,
+      alpha: 1,
+      duration: 280,
+      delay: 250,
+      ease: 'Quad.in',
+      onComplete: () => {
+        onSlam();
+        s.tweens.add({ targets: head, scale: 1.4, duration: 480, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+      },
+    });
+    parts.push(text(s, CX, 604, 'R  next round (sides swap)        H  home', 16, '#ffcc3a'));
+    this.results = s.add.container(0, 0, parts).setDepth(DEPTH.overlay + 2);
   }
 
   update(time: number): void {
@@ -170,10 +255,39 @@ export class Overlays {
     const onTitle = screen === 'title';
     this.title.setVisible(onTitle);
     this.prompt.setVisible(onTitle).setAlpha(Math.sin(time * 4) > -0.3 ? 1 : 0.4);
-    this.dim.setVisible(onTitle || screen === 'results' || screen === 'countdown');
-    this.dim.setAlpha(screen === 'countdown' ? 0.25 : 1);
-    if (onTitle) {
-      this.titleAnimals.forEach((a, i) => a.setY(snap(262 - Math.abs(Math.sin(time * 5 + i)) * 10)));
+    this.dim.setVisible(onTitle || screen === 'results' || screen === 'countdown' || this.paused);
+    this.dim.setAlpha(this.paused ? 1 : screen === 'countdown' ? 0.25 : 1);
+    this.dim.fillAlpha = screen === 'results' ? 0.82 : 0.6;
+    this.hint.setVisible(screen === 'play' || screen === 'countdown');
+    if (!onTitle) return;
+    this.titleAnimals.forEach((a, i) => a.setY(snap(262 - Math.abs(Math.sin(time * 5 + i)) * 10)));
+    for (const row of this.menuRows) {
+      const sel = row.mode === settings.mode;
+      const label = row.mode === '1p' ? '1 PLAYER  vs  BOT' : '2 PLAYERS';
+      row.t.setText(sel ? `▶ ${label} ◀` : label).setColor(sel ? '#ffcc3a' : '#c8b89a').setScale(sel ? 1 + Math.sin(time * 6) * 0.03 : 0.8);
     }
+    const d = settings.difficulty;
+    this.diffText.setText(settings.mode === '1p' ? `◀  BOT: ${d.toUpperCase()}  ▶` : `bot: ${d}`).setAlpha(settings.mode === '1p' ? 1 : 0.35);
+    this.diffText.setColor(d === 'hard' ? '#ff8a7a' : d === 'easy' ? '#9be08a' : '#fff4dc');
   }
+}
+
+function buildRays(scene: Phaser.Scene): void {
+  if (scene.textures.exists('rays')) return;
+  const n = 240;
+  makeTexture(scene, 'rays', n, n, (p) => {
+    const c = n / 2;
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) {
+        const dx = x + 0.5 - c;
+        const dy = y + 0.5 - c;
+        const r = Math.hypot(dx, dy);
+        if (r > c || r < 14) continue;
+        const a = Math.atan2(dy, dx);
+        if (Math.floor(((a + Math.PI) / (Math.PI * 2)) * 24) % 2) continue;
+        // Stepped fade toward the rim (pixel-art friendly).
+        p.px(x, y, r < c * 0.5 ? '#ffffffff' : r < c * 0.75 ? '#ffffffaa' : '#ffffff55');
+      }
+    }
+  });
 }

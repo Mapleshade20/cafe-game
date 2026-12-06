@@ -8,7 +8,7 @@ export const KEYMAP = [
   { left: 'ArrowLeft', right: 'ArrowRight', throw: 'ArrowUp', hook: 'ArrowDown', cycle: 'Slash' },
 ] as const;
 
-const GAME_KEYS = new Set<string>(['Space', 'KeyR', 'KeyM', ...KEYMAP.flatMap((k) => Object.values(k))]);
+const GAME_KEYS = new Set<string>(['Space', 'Enter', 'Escape', 'KeyP', 'KeyH', 'KeyR', 'KeyM', ...KEYMAP.flatMap((k) => Object.values(k))]);
 
 const held = new Set<string>();
 /** Keys pressed since the last tick consumed them (edge-triggered actions). */

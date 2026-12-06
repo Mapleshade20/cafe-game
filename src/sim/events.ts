@@ -1,5 +1,6 @@
 import type { Customer, Tip } from './customers';
 import type { Item, PlayerId } from './items';
+import type { ObstacleKind } from './level';
 import type { Vec } from './world';
 
 export type Surface = 'wall' | 'foam' | 'blender' | 'item';
@@ -15,10 +16,11 @@ export type GameEvent =
   | { type: 'throw'; player: PlayerId; item: Item; at: Vec; power: number }
   | { type: 'restock'; player: PlayerId }
   | { type: 'cycle'; player: PlayerId }
-  | { type: 'hit'; item: Item; at: Vec; normal: Vec; speed: number; surface: Surface; bodyId: number }
+  | { type: 'hit'; item: Item; at: Vec; normal: Vec; speed: number; surface: Surface; bodyId: number; obstacle?: ObstacleKind }
+  | { type: 'shatter'; bodyId: number; at: Vec }
   | { type: 'temp'; item: Item; temp: 'iced' | 'grilled'; at: Vec }
-  | { type: 'absorb'; item: Item; at: Vec }
-  | { type: 'eject'; item: Item; at: Vec; blended: boolean }
+  | { type: 'absorb'; item: Item; at: Vec; blender: number }
+  | { type: 'eject'; item: Item; at: Vec; blended: boolean; blender: number }
   | { type: 'despawn'; item: Item; at: Vec }
   | { type: 'hookFire'; player: PlayerId }
   | { type: 'hookCatch'; player: PlayerId; item: Item; at: Vec }

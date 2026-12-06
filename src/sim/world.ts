@@ -1,5 +1,6 @@
 import Matter from 'matter-js';
-import { BLENDER, FIELD, FOAM, ITEM, PHYSICS, QUEUE, STAFF, ZONES, type Rect } from './config';
+import { BLENDER, ITEM, PHYSICS, QUEUE, STAFF, type Rect } from './config';
+import { OBSTACLE, classicLevel, edgePlanes, type Level, type ObstacleKind, type ZoneKind } from './level';
 
 const { Bodies, Body, Composite, Engine } = Matter;
 
@@ -19,30 +20,48 @@ export const MASK = {
   sensor: CATEGORY.item,
 };
 
+export interface ObstacleBody {
+  body: Matter.Body;
+  kind: ObstacleKind;
+  /** Hits left before a brittle block shatters (Infinity for the others). */
+  hitsLeft: number;
+}
+
 export interface World {
   engine: Matter.Engine;
+  level: Level;
+  planes: ReturnType<typeof edgePlanes>;
+  obstacles: ObstacleBody[];
+  /** Live obstacle bodies (what the hook and aim preview test against). */
   foams: Matter.Body[];
-  freezeSensor: Matter.Body;
-  grillSensor: Matter.Body;
-  blenderBody: Matter.Body;
-  blenderIntake: Matter.Body;
+  zones: { kind: ZoneKind; body: Matter.Body }[];
+  blenderBodies: Matter.Body[];
+  blenderIntakes: Matter.Body[];
 }
 
 export const ITEM_MASS = Math.PI * ITEM.radius * ITEM.radius * ITEM.density;
 
-/** Re-applies FOAM weight/damping to live bodies (the tuning panel edits FOAM at runtime). */
+/** Re-applies per-kind weight/damping to live bodies (the tuning panel edits FOAM at runtime). */
 export function applyFoamTuning(world: World): void {
-  for (const body of world.foams) {
-    Body.setMass(body, ITEM_MASS * FOAM.massRatio);
-    body.frictionAir = FOAM.frictionAir;
+  for (const o of world.obstacles) {
+    const k = OBSTACLE[o.kind];
+    Body.setMass(o.body, ITEM_MASS * k.massRatio);
+    o.body.frictionAir = k.frictionAir;
   }
+}
+
+/** Takes a shattered block out of the world and out of every raycast. */
+export function removeObstacle(world: World, body: Matter.Body): void {
+  Composite.remove(world.engine.world, body);
+  world.obstacles = world.obstacles.filter((o) => o.body !== body);
+  world.foams = world.foams.filter((b) => b !== body);
 }
 
 function rectBody(r: Rect, options: Matter.IChamferableBodyDefinition): Matter.Body {
   return Bodies.rectangle(r.x + r.w / 2, r.y + r.h / 2, r.w, r.h, options);
 }
 
-export function createWorld(): World {
+export function createWorld(level: Level = classicLevel()): World {
   const engine = Engine.create({ gravity: { x: 0, y: 0, scale: 0 } });
   const t = PHYSICS.wallThickness;
   const wallOpts = {
@@ -52,13 +71,14 @@ export function createWorld(): World {
     friction: 0,
     collisionFilter: { category: CATEGORY.wall, mask: MASK.wall },
   };
-  const { x, y, w, h } = FIELD;
-  const walls = [
-    rectBody({ x: x - t, y: y - t, w: w + 2 * t, h: t }, wallOpts),
-    rectBody({ x: x - t, y: y + h, w: w + 2 * t, h: t }, wallOpts),
-    rectBody({ x: x - t, y: y - t, w: t, h: h + 2 * t }, wallOpts),
-    rectBody({ x: x + w, y: y - t, w: t, h: h + 2 * t }, wallOpts),
-  ];
+  // One thick slab per polygon edge, pushed outward so its inner face lies on the edge.
+  const planes = edgePlanes(level.shape);
+  const walls = planes.map(({ n, a, b }) => {
+    const len = Math.hypot(b.x - a.x, b.y - a.y) + 2 * t;
+    const mx = (a.x + b.x) / 2 - (n.x * t) / 2;
+    const my = (a.y + b.y) / 2 - (n.y * t) / 2;
+    return Bodies.rectangle(mx, my, len, t, { ...wallOpts, angle: Math.atan2(b.y - a.y, b.x - a.x) });
+  });
 
   const foamOnlyOpts = {
     isStatic: true,
@@ -66,40 +86,48 @@ export function createWorld(): World {
   };
   const invisibleWalls = [QUEUE.rect, ...STAFF.slots.map((s) => s.rect)].map((r) => rectBody(r, foamOnlyOpts));
 
-  const foams = FOAM.blocks.map((b) =>
-    Bodies.rectangle(b.x, b.y, b.w, b.h, {
-      frictionAir: FOAM.frictionAir,
-      restitution: FOAM.restitution,
+  const obstacles: ObstacleBody[] = level.obstacles.map((o) => ({
+    kind: o.kind,
+    hitsLeft: OBSTACLE[o.kind].hits ?? Infinity,
+    body: Bodies.rectangle(o.x, o.y, o.w, o.h, {
+      frictionAir: OBSTACLE[o.kind].frictionAir,
+      restitution: OBSTACLE[o.kind].restitution,
       friction: 0,
       inertia: Infinity, // stays axis-aligned: simpler to read, and lets raycasts use AABBs
-      chamfer: { radius: 8 },
+      chamfer: { radius: Math.min(8, o.h / 3) },
       collisionFilter: { category: CATEGORY.foam, mask: MASK.foam },
     }),
-  );
+  }));
 
   const sensorOpts = {
     isStatic: true,
     isSensor: true,
     collisionFilter: { category: CATEGORY.sensor, mask: MASK.sensor },
   };
-  const freezeSensor = rectBody(ZONES.freeze, sensorOpts);
-  const grillSensor = rectBody(ZONES.grill, sensorOpts);
+  const zones = level.zones.map((z) => ({ kind: z.kind, body: rectBody(z.rect, sensorOpts) }));
 
-  const { center, radius, intakeMargin } = BLENDER;
-  const blenderBody = Bodies.circle(center.x, center.y, radius, wallOpts);
-  const blenderIntake = Bodies.circle(center.x, center.y, radius + intakeMargin, sensorOpts);
+  const blenderBodies = level.blenders.map((c) => Bodies.circle(c.x, c.y, level.blenderRadius, wallOpts));
+  const blenderIntakes = level.blenders.map((c) => Bodies.circle(c.x, c.y, level.blenderRadius + BLENDER.intakeMargin, sensorOpts));
 
   Composite.add(engine.world, [
     ...walls,
     ...invisibleWalls,
-    ...foams,
-    freezeSensor,
-    grillSensor,
-    blenderBody,
-    blenderIntake,
+    ...obstacles.map((o) => o.body),
+    ...zones.map((z) => z.body),
+    ...blenderBodies,
+    ...blenderIntakes,
   ]);
 
-  const world = { engine, foams, freezeSensor, grillSensor, blenderBody, blenderIntake };
+  const world: World = {
+    engine,
+    level,
+    planes,
+    obstacles,
+    foams: obstacles.map((o) => o.body),
+    zones,
+    blenderBodies,
+    blenderIntakes,
+  };
   applyFoamTuning(world);
   return world;
 }
@@ -156,27 +184,29 @@ function rayEnterCircle(o: Vec, d: Vec, c: Vec, r: number): RayHit | null {
 }
 
 /** Where a unit ray from inside the field makes a circle of `radius` touch the outer wall. */
-function rayExitField(o: Vec, d: Vec, radius: number): RayHit {
-  const minX = FIELD.x + radius;
-  const maxX = FIELD.x + FIELD.w - radius;
-  const minY = FIELD.y + radius;
-  const maxY = FIELD.y + FIELD.h - radius;
-  const tx = d.x > 0 ? (maxX - o.x) / d.x : d.x < 0 ? (minX - o.x) / d.x : Infinity;
-  const ty = d.y > 0 ? (maxY - o.y) / d.y : d.y < 0 ? (minY - o.y) / d.y : Infinity;
-  if (tx < ty) return { t: Math.max(0, tx), normal: { x: d.x > 0 ? -1 : 1, y: 0 } };
-  return { t: Math.max(0, ty), normal: { x: 0, y: d.y > 0 ? -1 : 1 } };
+function rayExitField(world: World, o: Vec, d: Vec, radius: number): RayHit {
+  let best: RayHit = { t: Infinity, normal: { x: 0, y: -1 } };
+  for (const { n, c } of world.planes) {
+    const nd = n.x * d.x + n.y * d.y;
+    if (nd >= 0) continue; // moving away from (or along) this wall
+    const t = (c + radius - (n.x * o.x + n.y * o.y)) / nd;
+    if (t < best.t) best = { t: Math.max(0, t), normal: n };
+  }
+  return best;
 }
 
 /** First thing a thrown circle would bounce off: outer wall, foam block or blender shell. */
 function castRay(world: World, o: Vec, d: Vec, radius: number): RayHit {
-  let best = rayExitField(o, d, radius);
+  let best = rayExitField(world, o, d, radius);
   for (const body of world.foams) {
     const b = body.bounds;
     const hit = rayEnterBox(o, d, b.min.x - radius, b.min.y - radius, b.max.x + radius, b.max.y + radius);
     if (hit && hit.t < best.t) best = hit;
   }
-  const hit = rayEnterCircle(o, d, BLENDER.center, BLENDER.radius + radius);
-  if (hit && hit.t < best.t) best = hit;
+  for (const c of world.level.blenders) {
+    const hit = rayEnterCircle(o, d, c, world.level.blenderRadius + radius);
+    if (hit && hit.t < best.t) best = hit;
+  }
   return best;
 }
 
@@ -208,7 +238,7 @@ export function tracePath(world: World, from: Vec, dir: Vec, speed: number, boun
 
 /** True if a point is inside something that stops the hook (walls, foam, blender). */
 export function pointBlocked(world: World, p: Vec): boolean {
-  if (p.x < FIELD.x || p.x > FIELD.x + FIELD.w || p.y < FIELD.y || p.y > FIELD.y + FIELD.h) return true;
-  if (Math.hypot(p.x - BLENDER.center.x, p.y - BLENDER.center.y) < BLENDER.radius) return true;
+  if (world.planes.some(({ n, c }) => n.x * p.x + n.y * p.y < c)) return true;
+  if (world.level.blenders.some((c) => Math.hypot(p.x - c.x, p.y - c.y) < world.level.blenderRadius)) return true;
   return world.foams.some((b) => Matter.Bounds.contains(b.bounds, p));
 }
