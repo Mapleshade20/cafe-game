@@ -93,7 +93,7 @@ export class PlayScene extends Phaser.Scene {
     this.playerViews = this.sim.players.map((p) => new PlayerView(this, p));
     this.customers = new CustomerViews(this);
     this.hud = new Hud(this, this.sim, (s) => audio!.play('countdown-beep', { volume: 0.25, rate: s <= 3 ? 1.5 : 1.2 }), this.demoPilot ? 'demo' : this.bot ? 'solo' : 'duo');
-    this.overlays = new Overlays(this, this.sim, this.bot !== null, () => this.onKey('Enter'));
+    this.overlays = new Overlays(this, this.sim, this.bot !== null, (key) => this.onKey(key));
 
     if (this.demoPilot) audio.playMusic(BGM, 0.3);
 

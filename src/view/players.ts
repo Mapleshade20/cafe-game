@@ -20,6 +20,7 @@ export class PlayerView {
   private crates: { base: RawBase; img: Phaser.GameObjects.Image; food: Phaser.GameObjects.Image; x: number; y: number }[] = [];
   private arrow: Phaser.GameObjects.Image;
   private keycap: Phaser.GameObjects.Text;
+  private restockLabel: Phaser.GameObjects.Text;
   private hookIcon: Phaser.GameObjects.Image;
   private hookGfx: Phaser.GameObjects.Graphics;
   private ringGfx: Phaser.GameObjects.Graphics;
@@ -54,6 +55,9 @@ export class PlayerView {
     const outer = outerSide(slot, anchor);
     const xs = RAW_BASES.map((_, i) => anchor.x + outer * (72 + i * 46));
     const sorted = [...xs].sort((a, b) => a - b);
+    this.restockLabel = scene.add.text(snap(sorted[1]), snap(anchor.y - 58), '', {
+      fontFamily: FONT.pixel, fontSize: '16px', color: '#fff4dc', backgroundColor: '#3b2a20', padding: { x: 6, y: 4 },
+    }).setOrigin(0.5).setDepth(DEPTH.players + 3).setVisible(false);
     RAW_BASES.forEach((base, i) => {
       const x = sorted[i];
       const y = anchor.y + 12;
@@ -179,6 +183,9 @@ export class PlayerView {
     }
 
     // ---- crates + selection arrow
+    const waiting = game.screen === 'play' && p.hand === null && p.restock > 0;
+    this.restockLabel.setVisible(waiting);
+    if (waiting) this.restockLabel.setText(`RESTOCK ${(Math.ceil(p.restock * 10) / 10).toFixed(1)}s`);
     for (const c of this.crates) {
       const sel = c.base === p.selected;
       const bump = sel ? -snap(4 + this.cratePop * 8) : 0;

@@ -41,28 +41,28 @@ function keycap(scene: Phaser.Scene, x: number, y: number, label: string): Phase
   return [img, t];
 }
 
-/** Key cards for the home screen and the pause menu. Solo play accepts both key sets for P1. */
-function controls(scene: Phaser.Scene, y: number, solo: boolean): Phaser.GameObjects.GameObject[] {
-  const parts: Phaser.GameObjects.GameObject[] = [];
-  const rows: [string, string[], string[]][] = [
-    ['aim', ['A', 'D'], ['←', '→']],
-    ['hold, release: throw', ['W'], ['↑']],
-    ['hook', ['S'], ['↓']],
-    ['swap food', ['Q'], ['/']],
+/** Both modes use the same bindings; in solo either column controls the player. */
+function controls(scene: Phaser.Scene, solo: boolean): Phaser.GameObjects.GameObject[] {
+  const left = CX - 288;
+  const columns = [CX + 36, CX + 202];
+  const parts: Phaser.GameObjects.GameObject[] = [
+    scene.add.rectangle(CX, 248, 592, 32, 0x24474a),
+    plain(scene, left + 16, 246, 'ACTION', '#fff4dc', 16, 0),
+    plain(scene, columns[0], 246, solo ? 'LETTER KEYS' : 'PLAYER 1', '#fff4dc'),
+    plain(scene, columns[1], 246, solo ? 'ARROW KEYS' : 'PLAYER 2', '#fff4dc'),
   ];
-  const cols = solo
-    ? [{ x: CX - 230, label: 'YOU  (either key set)' }]
-    : [
-        { x: CX - 340, label: 'P1' },
-        { x: CX + 30, label: 'P2' },
-      ];
-  cols.forEach((col, ci) => {
-    parts.push(plain(scene, col.x + 8, y, col.label, css(COLORS.playersDark[ci]), 16, 0));
-    rows.forEach(([label, k1, k2], j) => {
-      const yy = y + 28 + j * 26;
-      const keys = solo ? [...k1, ...k2] : ci === 0 ? k1 : k2;
-      keys.forEach((k, n) => parts.push(...keycap(scene, col.x + 20 + n * 30, yy, k)));
-      parts.push(plain(scene, col.x + 20 + Math.max(2, keys.length) * 30 + 4, yy - 2, label, INK, 16, 0));
+  const rows: [string, string[], string[]][] = [
+    ['Aim', ['A', 'D'], ['←', '→']],
+    ['Hold, release to throw', ['W'], ['↑']],
+    ['Cast hook', ['S'], ['↓']],
+    ['Swap ingredient', ['Q'], ['/']],
+  ];
+  rows.forEach(([action, first, second], i) => {
+    const y = 282 + i * 34;
+    if (i % 2 === 0) parts.push(scene.add.rectangle(CX, y, 592, 34, 0xead7b4));
+    parts.push(plain(scene, left + 16, y - 2, action, INK, 16, 0));
+    [first, second].forEach((keys, col) => {
+      keys.forEach((k, n) => parts.push(...keycap(scene, columns[col] + (n - (keys.length - 1) / 2) * 32, y, k)));
     });
   });
   return parts;
@@ -86,7 +86,7 @@ export class Overlays {
     private scene: Phaser.Scene,
     private game: Game,
     private solo: boolean,
-    private onStart: () => void,
+    private onShortcut: (key: 'Enter' | 'KeyP') => void,
   ) {
     this.dim = scene.add.rectangle(CX, CY, CANVAS.w, CANVAS.h, 0x1a1210, 0.6).setDepth(DEPTH.overlay);
     this.title = this.buildTitle();
@@ -115,7 +115,7 @@ export class Overlays {
     this.menuRows = [{ t: solo, mode: '1p' }, { t: duo, mode: '2p' }];
     parts.push(solo, this.diffText, duo);
     parts.push(plain(s, x, 500, 'W/S: players     A/D: bot difficulty'));
-    parts.push(s.add.rectangle(x, 548, 350, 48, 0x24474a).setInteractive({ useHandCursor: true }).on('pointerdown', this.onStart));
+    parts.push(s.add.rectangle(x, 548, 350, 48, COLORS.hud).setInteractive({ useHandCursor: true }).on('pointerdown', () => this.onShortcut('Enter')));
     parts.push(text(s, x, 546, 'SPACE / ENTER: PLAY', 32, '#fff4dc', FONT.title));
     parts.push(plain(s, x, 584, 'Hold W: charge   S: hook   P: controls', '#31534c'));
     return s.add.container(0, 0, parts).setDepth(DEPTH.overlay + 1);
@@ -123,13 +123,17 @@ export class Overlays {
 
   private buildPause(): Phaser.GameObjects.Container {
     const s = this.scene;
-    panel(s, 'pause-panel', 400, 220);
+    panel(s, 'pause-panel', 328, 244);
     const parts: Phaser.GameObjects.GameObject[] = [artImage(s, CX, CY, 'pause-panel')];
-    parts.push(text(s, CX, 180, 'PAUSED', 64, '#ffcc3a', FONT.title));
-    parts.push(...controls(s, 262, this.solo));
-    parts.push(plain(s, CX, 410, 'Throw → FREEZE / GRILL / BLENDER → land it in the garden → the animal pays.'));
-    parts.push(plain(s, CX, 434, 'Pink cushions fly, hay bales slide, iron crates barely move, clay blocks shatter.'));
-    parts.push(text(s, CX, 500, 'P / ESC  resume      R  restart      H  home', 16, '#ffcc3a'));
+    parts.push(plain(s, CX, 140, 'ZOO CAFE   /   SHIFT BREAK', '#31534c'));
+    parts.push(text(s, CX, 170, 'PAUSED', 64, INK, FONT.title).setShadow(ART, ART, '#dfb878'));
+    parts.push(plain(s, CX, 212, this.solo ? 'SOLO   /   USE EITHER KEY SET' : 'TWO PLAYERS   /   LOCAL MATCH', '#31534c'));
+    parts.push(...controls(s, this.solo));
+    parts.push(plain(s, CX, 428, 'Freeze, grill or blend. Land the order in the garden for tips.'));
+    parts.push(plain(s, CX, 452, 'Cushions fly. Hay slides. Iron holds. Clay shatters.'));
+    parts.push(s.add.rectangle(CX, 516, 358, 48, COLORS.hud).setInteractive({ useHandCursor: true }).on('pointerdown', () => this.onShortcut('KeyP')));
+    parts.push(text(s, CX, 514, 'P / ESC: RESUME', 32, '#fff4dc', FONT.title));
+    parts.push(plain(s, CX, 562, 'R: Restart round      H: Home', INK));
     return s.add.container(0, 0, parts).setDepth(DEPTH.overlay + 3).setVisible(false);
   }
 

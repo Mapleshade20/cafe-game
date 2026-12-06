@@ -33,6 +33,7 @@ const PARAMS: Param[] = [
   { label: 'Tap throw speed', target: THROW, key: 'minSpeed', min: 2, max: 15, step: 0.1 },
   { label: 'Full-charge throw speed', target: THROW, key: 'maxSpeed', min: 10, max: ITEM.maxSpeed, step: 0.5 },
   { label: 'Charge time (s)', target: THROW, key: 'chargeSeconds', min: 0.2, max: 2, step: 0.05 },
+  { label: 'Restock after throw (s)', target: THROW, key: 'restockSeconds', min: 0.2, max: 2, step: 0.05 },
   { label: 'Hook speed (px/s)', target: HOOK, key: 'speed', min: 500, max: 3000, step: 50 },
 ];
 

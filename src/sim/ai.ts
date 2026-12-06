@@ -151,7 +151,9 @@ export class Bot {
       const hook = this.findHook(orders);
       if (hook) return hook;
     }
-    if (!hand) return { kind: 'wait', seconds: 0.1 };
+    // An empty-handed cook can read the restock countdown. Wake for the next
+    // ingredient; bots that use the hook still check for dishes in the meantime.
+    if (!hand) return { kind: 'wait', seconds: this.p.blends ? Math.min(me.restock, this.p.think) : me.restock };
 
     // Pick the most valuable order this bot is willing to make, and plan its next step.
     const candidates = [...orders].sort((a, b) => this.orderValue(b) - this.orderValue(a));

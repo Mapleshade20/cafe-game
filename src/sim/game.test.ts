@@ -96,7 +96,7 @@ describe('charged throw', () => {
     expect(full.owner).toBe(0);
   });
 
-  it('restocks the selected raw food 0.6s after release', () => {
+  it('restocks the selected raw food only after the configured delay', () => {
     const game = quietGame();
     const p = game.players[1];
     run(game, DT, [IDLE, { ...IDLE, cycle: true }]); // grass → banana
@@ -104,7 +104,9 @@ describe('charged throw', () => {
     run(game, DT);
     expect(p.hand).toBeNull();
     expect(game.items.list.at(-1)).toMatchObject({ base: 'banana', owner: 1 });
-    run(game, THROW.restockSeconds + 0.05);
+    run(game, THROW.restockSeconds - DT);
+    expect(p.hand).toBeNull();
+    run(game, 2 * DT);
     expect(p.hand).toMatchObject({ base: 'banana', temp: 'plain', owner: 1 });
   });
 

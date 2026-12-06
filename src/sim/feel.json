@@ -1,9 +1,9 @@
 {
-  "AIM": { "turnSpeed": 2.4 },
-  "THROW": { "minSpeed": 5.2, "maxSpeed": 21.5, "chargeSeconds": 1, "restockSeconds": 0.6 },
-  "ITEM": { "frictionAir": 0.019, "restitution": 0.85, "maxSpeed": 24, "stopSpeed": 0.2 },
-  "HOOK": { "speed": 1500, "cooldownSeconds": 1 },
-  "QUEUE": { "walkSpeed": 45, "fetchSpeed": 200, "leaveSpeed": 380 },
-  "BLENDER": { "ejectSpeed": 2.8 },
+  "AIM": { "turnSpeed": 1.8 },
+  "THROW": { "minSpeed": 4.4, "maxSpeed": 18, "chargeSeconds": 1, "restockSeconds": 2 },
+  "ITEM": { "frictionAir": 0.016, "restitution": 0.85, "maxSpeed": 20.5, "stopSpeed": 0.17 },
+  "HOOK": { "speed": 1250, "cooldownSeconds": 1 },
+  "QUEUE": { "walkSpeed": 45, "fetchSpeed": 160, "leaveSpeed": 380 },
+  "BLENDER": { "ejectSpeed": 2.35 },
   "FOAM": { "massRatio": 6, "frictionAir": 0.1, "restitution": 0.2 }
 }
