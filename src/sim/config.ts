@@ -32,8 +32,6 @@ export const ITEM = {
   radius: 16,
   friction: 0.05,
   density: 0.001,
-  restSeconds: 10,
-  blinkSeconds: 2,
   maxCount: 40,
 };
 

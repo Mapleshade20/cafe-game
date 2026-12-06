@@ -1,5 +1,5 @@
 import { AIM, BLENDER, ITEM, PLAYER, QUEUE, THROW } from './config';
-import type { Customer } from './customers';
+import { inOrderArea, type Customer } from './customers';
 import type { Game } from './game';
 import { isRawPlain, type Item, type PlayerId } from './items';
 import type { Player, PlayerInput } from './players';
@@ -11,22 +11,18 @@ export type Difficulty = 'easy' | 'normal' | 'hard';
 interface Profile {
   /** Seconds of "thinking" between actions (reaction time). */
   think: number;
-  /** Std-dev-ish noise added to the chosen angle (rad) and charge (0..1). */
+  /** Maximum error in the chosen angle (rad) and charge (0..1). */
   aimNoise: number;
   chargeNoise: number;
-  /** Angle samples across the aim range when searching for a shot. */
+  /** Candidate throws per search (one charge per angle, not an angle × charge grid). */
   samples: number;
-  /** Whether it attempts blended (2–3 star) dishes, and fetches blender output with the hook. */
   blends: boolean;
-  /** Chance per decision to make a sloppy, unplanned throw instead. */
-  sloppy: number;
 }
 
 export const PROFILES: Record<Difficulty, Profile> = {
-  // Easy still plays the game (1-star dishes, real aim), just slower and less accurate.
-  easy: { think: 1.0, aimNoise: 0.05, chargeNoise: 0.08, samples: 40, blends: false, sloppy: 0.2 },
-  normal: { think: 0.55, aimNoise: 0.022, chargeNoise: 0.04, samples: 72, blends: true, sloppy: 0.06 },
-  hard: { think: 0.22, aimNoise: 0.006, chargeNoise: 0.012, samples: 120, blends: true, sloppy: 0 },
+  easy: { think: 2.8, aimNoise: 0.38, chargeNoise: 0.32, samples: 6, blends: false },
+  normal: { think: 1.65, aimNoise: 0.19, chargeNoise: 0.2, samples: 14, blends: true },
+  hard: { think: 0.75, aimNoise: 0.062, chargeNoise: 0.09, samples: 32, blends: true },
 };
 
 const AIM_CENTER = -Math.PI / 2;
@@ -122,7 +118,7 @@ export class Bot {
 
   private done(): void {
     this.plan = null;
-    this.cooldown = this.p.think * (0.7 + this.rng() * 0.6);
+    this.cooldown = this.p.think * (this.game.rushHour ? 0.75 : 1) * (0.7 + this.rng() * 0.6);
   }
 
   // ------------------------------------------------------------------ decisions
@@ -133,16 +129,12 @@ export class Bot {
     const orders = g.customers.list.filter((c) => c.state === 'queue');
     const hand = me.hand;
 
-    if (hand && this.rng() < this.p.sloppy) {
-      return this.noisy({ kind: 'throw', angle: AIM_CENTER + (this.rng() * 2 - 1) * AIM_HALF * 0.8, charge: 0.3 + this.rng() * 0.6 });
-    }
-
     // A processed dish in hand must be thrown (the hook is locked): deliver it if anyone wants it.
     if (hand && !isRawPlain(hand)) {
-      const c = this.bestOrder(orders.filter((o) => o.dish.base === hand.base));
+      const c = orders.find((o) => o.dish.base === hand.base);
       const shot = c && this.findShot(hand, { kind: 'serve', temp: c.dish.temp });
       if (shot) return shot;
-      // Nobody wants it: lob it out of the way, toward the garden corners.
+      // No delivery line in sight: lob it out of the way, toward the garden corners.
       return this.noisy({ kind: 'throw', angle: AIM_CENTER + (this.rng() < 0.5 ? -1 : 1) * AIM_HALF * 0.9, charge: 0.4 });
     }
 
@@ -155,8 +147,9 @@ export class Bot {
     // ingredient; bots that use the hook still check for dishes in the meantime.
     if (!hand) return { kind: 'wait', seconds: this.p.blends ? Math.min(me.restock, this.p.think) : me.restock };
 
-    // Pick the most valuable order this bot is willing to make, and plan its next step.
-    const candidates = [...orders].sort((a, b) => this.orderValue(b) - this.orderValue(a));
+    // In a rush, chase quick orders rather than always working on the priciest blend.
+    const quick = g.rushHour || orders.some((c) => c.patience < 6) || this.rng() < 0.35;
+    const candidates = orders.sort((a, b) => this.orderValue(b, quick) - this.orderValue(a, quick));
     for (const c of candidates) {
       const base = c.dish.base;
       if (isRawBase(base)) {
@@ -169,19 +162,24 @@ export class Bot {
       const step = this.blendStep(base);
       if (step) return step;
     }
-    return { kind: 'wait', seconds: 0.25 };
+    // No preview lined up: try cooking the right ingredient by eye. Even a short
+    // throw can leave a useful dish for a hook, rather than waiting for a perfect bank.
+    const simple = candidates.find((c) => isRawBase(c.dish.base));
+    if (simple && isRawBase(simple.dish.base)) {
+      const zone = g.world.level.zones.find((z) => z.kind === (simple.dish.temp === 'iced' ? 'freeze' : 'grill'));
+      if (zone) {
+        const { x, y, w, h } = zone.rect;
+        const angle = Math.atan2(y + h / 2 - me.anchor.y, x + w / 2 - me.anchor.x);
+        const shot = this.noisy({ kind: 'throw', angle, charge: 0.45 + this.rng() * 0.45 });
+        return me.selected === simple.dish.base ? shot : { kind: 'select', base: simple.dish.base, then: shot };
+      }
+    }
+    return { kind: 'wait', seconds: this.p.think };
   }
 
-  private orderValue(c: Customer): number {
+  private orderValue(c: Customer, quick: boolean): number {
     const urgency = 1 - this.game.customers.patienceFraction(c);
-    const stars = this.p.blends ? c.dish.stars : c.dish.stars === 1 ? 1 : 0;
-    // Skip dishes already lying in the garden for this animal.
-    const coming = this.game.items.list.some((i) => i.base === c.dish.base && i.temp === c.dish.temp && i.body!.position.y < QUEUE.rect.y + QUEUE.rect.h);
-    return (coming ? -10 : 0) + stars * 2 + urgency;
-  }
-
-  private bestOrder(orders: Customer[]): Customer | null {
-    return orders.sort((a, b) => this.orderValue(b) - this.orderValue(a))[0] ?? null;
+    return (quick ? -2 : 2) * c.dish.stars + urgency;
   }
 
   /** Next ingredient for a blended dish: put it into a blender that can still make it. */
@@ -205,14 +203,17 @@ export class Bot {
 
   private findHook(orders: Customer[]): Plan | null {
     const me = this.me;
-    const garden = QUEUE.rect.y + QUEUE.rect.h;
+    const rival = this.game.players[1 - this.id];
+    const chaseSteal = this.game.rushHour && me.money < rival.money;
     for (const item of this.game.items.list) {
       const pos = item.body!.position;
-      if (pos.y < garden) continue; // already delivered (or on its way)
       if (isRawPlain(item)) continue;
       // Only settled dishes: never yank back something still flying toward the garden.
       if (item.stoppedAt === null) continue;
-      if (!orders.some((c) => c.dish.base === item.base)) continue;
+      if (inOrderArea(pos)) {
+        // Behind in the final rush: risk a hook racing the customer to a rival's delivery.
+        if (!chaseSteal || item.owner !== rival.id || !this.game.customers.list.some((c) => c.target === item)) continue;
+      } else if (!orders.some((c) => c.dish.base === item.base)) continue;
       const dx = pos.x - me.anchor.x;
       const dy = pos.y - me.anchor.y;
       const angle = Math.atan2(dy, dx);
@@ -238,40 +239,25 @@ export class Bot {
     return true;
   }
 
-  /**
-   * Searches angle × charge for a throw whose predicted path meets the goal. Prefers shots whose
-   * neighbours also work, so small aiming errors and moving obstacles still land.
-   */
+  /** Scan a handful of preview lines at guessed charges; take a plausible shot, not
+   * the mathematical centre of a cluster of successful trajectories. */
   private findShot(item: Item, goal: Goal): Plan | null {
-    const me = this.me;
     const n = this.p.samples;
-    // With digital steering only whole ticks of rotation are reachable. Don't plan a bank
-    // shot off a narrow slanted face at an angle the controls can't actually produce.
-    const step = AIM.turnSpeed / 60;
-    const angles = Array.from({ length: n }, (_, i) => {
-      const a = AIM_CENTER - AIM_HALF + 0.05 + ((2 * AIM_HALF - 0.1) * i) / (n - 1);
-      return clampAim(me.angle + Math.round((a - me.angle) / step) * step);
-    });
-    const ok = angles.map((a) => CHARGES.map((c) => this.meets(item, goal, a, c)));
-    let best: { i: number; j: number; score: number } | null = null;
+    const offset = this.rng();
+    const start = Math.floor(this.rng() * n);
     for (let i = 0; i < n; i++) {
-      for (let j = 0; j < CHARGES.length; j++) {
-        if (!ok[i][j]) continue;
-        let score = 0;
-        for (let di = -2; di <= 2; di++) for (let dj = -1; dj <= 1; dj++) if (ok[i + di]?.[j + dj]) score++;
-        // Mild preference for shots that need little turning.
-        score -= Math.abs(angleDiff(angles[i], me.angle)) * 0.5;
-        if (!best || score > best.score) best = { i, j, score };
-      }
+      const t = (((start + i) % n) + offset) / n;
+      const angle = AIM_CENTER + (2 * t - 1) * AIM_HALF;
+      const charge = CHARGES[Math.floor(this.rng() * CHARGES.length)];
+      if (this.meets(item, goal, angle, charge)) return this.noisy({ kind: 'throw', angle, charge });
     }
-    if (!best) return null;
-    return this.noisy({ kind: 'throw', angle: angles[best.i], charge: CHARGES[best.j] });
+    return null;
   }
 
   private noisy(plan: Plan & { kind: 'throw' }): Plan {
-    const gauss = () => (this.rng() + this.rng() + this.rng() - 1.5) / 1.5;
-    const angle = clampAim(plan.angle + gauss() * this.p.aimNoise);
-    const charge = Math.min(1, Math.max(0, plan.charge + gauss() * this.p.chargeNoise));
+    const error = () => this.rng() * 2 - 1;
+    const angle = clampAim(plan.angle + error() * this.p.aimNoise);
+    const charge = Math.min(1, Math.max(0, plan.charge + error() * this.p.chargeNoise));
     return { kind: 'throw', angle, charge };
   }
 
@@ -281,8 +267,7 @@ export class Bot {
     const off = PLAYER.radius + ITEM.radius + 2; // same as Player.muzzle
     const muzzle = { x: me.anchor.x + dir.x * off, y: me.anchor.y + dir.y * off };
     const speed = THROW.minSpeed + (THROW.maxSpeed - THROW.minSpeed) * charge;
-    // More bounces than the on-screen preview, so the path really ends where the item stops.
-    const path = tracePath(this.game.world, muzzle, dir, speed, 6);
+    const path = tracePath(this.game.world, muzzle, dir, speed, THROW.previewBounces);
     const level = this.game.world.level;
     const intake = level.blenderRadius + BLENDER.intakeMargin + ITEM.radius;
 

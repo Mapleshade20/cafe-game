@@ -159,32 +159,33 @@ export class Customers {
     this.spawnTimer = 0;
   }
 
-  /**
-   * A dish in the order area attracts only animals that ordered exactly it; if several did, the
-   * nearest free one goes. Fetchers whose dish left the area (hooked, knocked out) go back in line.
-   */
+  /** Re-match closest pairs first every tick, so a better delivery can intercept a fetch. */
   private assignTargets(items: Item[], events: CustomerEvents): void {
-    for (const c of this.list) {
-      if (c.state === 'fetch' && (!c.target?.body || !inOrderArea(c.target.body.position))) {
-        c.state = 'queue';
-        c.target = null;
+    const active = this.active;
+    const pairs: { c: Customer; item: Item; distanceSq: number }[] = [];
+    for (const item of items) {
+      if (!item.body || !inOrderArea(item.body.position)) continue;
+      const { x, y } = item.body.position;
+      for (const c of active) {
+        if (!dishMatches(c.dish, item.base, item.temp)) continue;
+        pairs.push({ c, item, distanceSq: (c.x - x) ** 2 + (c.y - y) ** 2 });
       }
     }
-    const claimed = new Set(this.list.map((c) => c.target).filter(Boolean));
-    for (const item of items) {
-      if (claimed.has(item) || !item.body || !inOrderArea(item.body.position)) continue;
-      const p = item.body.position;
-      const taker = this.list
-        .filter((c) => c.state === 'queue' && dishMatches(c.dish, item.base, item.temp))
-        .reduce<Customer | null>(
-          (best, c) => (!best || Math.hypot(c.x - p.x, c.y - p.y) < Math.hypot(best.x - p.x, best.y - p.y) ? c : best),
-          null,
-        );
-      if (!taker) continue;
-      taker.state = 'fetch';
-      taker.target = item;
+    // At equal distances keep an existing claim instead of announcing a gratuitous swap.
+    pairs.sort((a, b) => a.distanceSq - b.distanceSq || Number(b.c.target === b.item) - Number(a.c.target === a.item));
+    const targets = new Map<Customer, Item>();
+    const claimed = new Set<Item>();
+    for (const { c, item } of pairs) {
+      if (targets.has(c) || claimed.has(item)) continue;
+      targets.set(c, item);
       claimed.add(item);
-      events.onClaim(taker, item);
+    }
+    for (const c of active) {
+      const target = targets.get(c) ?? null;
+      if (target === c.target) continue;
+      c.target = target;
+      c.state = target ? 'fetch' : 'queue';
+      if (target) events.onClaim(c, target);
     }
   }
 

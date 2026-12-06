@@ -33,6 +33,7 @@ npm run build    # 静态产物输出到 dist/，可部署到 Cloudflare Pages /
 | `THROW.minSpeed / maxSpeed` | 轻投 / 满蓄力初速，像素/物理基准帧（1/60 秒）。`chargeSeconds`、`restockSeconds` 分别控制蓄力、补货时间。 |
 | `ITEM.frictionAir` | 飞行阻尼。越小越滑，保持大于 0；直线理论射程 ≈ 初速 ÷ 阻尼。想放慢节奏但保留射程，就等比例降低两者。 |
 | `ITEM.restitution / maxSpeed / stopSpeed` | 弹性、速度上限、停下阈值。速度单位同投掷，速度上限应不低于满蓄力初速。 |
+| `ITEM.restSeconds / blinkSeconds` | 食材停稳后先保留 8 秒，再闪烁 2 秒后消失；重新滚动会重置计时。 |
 | `QUEUE.walkSpeed / fetchSpeed / leaveSpeed` | 动物排队 / 追食 / 离场速度，像素/秒。 |
 | `HOOK.speed / cooldownSeconds` | 爪钩伸出和收回的速度（像素/秒）、再次使用的冷却（秒）。 |
 | `BLENDER.ejectSpeed` | 搅拌机吐出成品的初速，单位同投掷。 |

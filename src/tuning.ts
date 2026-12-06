@@ -30,6 +30,8 @@ const PARAMS: Param[] = [
   { label: 'Hay bale slide damping', target: FOAM, key: 'frictionAir', min: 0.01, max: 0.3, step: 0.005, apply: (g) => applyFoamTuning(g.world) },
   { label: 'Food damping', target: ITEM, key: 'frictionAir', min: 0.005, max: 0.06, step: 0.001, apply: applyItemBodies },
   { label: 'Food bounciness', target: ITEM, key: 'restitution', min: 0.3, max: 1, step: 0.01, apply: applyItemBodies },
+  { label: 'Food rest before blink (s)', target: ITEM, key: 'restSeconds', min: 1, max: 20, step: 0.5 },
+  { label: 'Food blink before removal (s)', target: ITEM, key: 'blinkSeconds', min: 0.5, max: 5, step: 0.5 },
   { label: 'Tap throw speed', target: THROW, key: 'minSpeed', min: 2, max: 15, step: 0.1 },
   { label: 'Full-charge throw speed', target: THROW, key: 'maxSpeed', min: 10, max: ITEM.maxSpeed, step: 0.5 },
   { label: 'Charge time (s)', target: THROW, key: 'chargeSeconds', min: 0.2, max: 2, step: 0.05 },

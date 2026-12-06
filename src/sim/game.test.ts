@@ -364,6 +364,28 @@ describe('order area', () => {
     expect(game.players.map((p) => p.money)).toEqual([0, 0]);
   });
 
+  it('switches mid-fetch to a closer delivery and frees the old dish for another customer', () => {
+    const game = new Game(0, 'play');
+    const [a, b] = lineUp(game, MONKEY_1, MONKEY_1);
+    a.x = 300;
+    b.x = 850;
+    const far = dishAt(game, MONKEY_1, 520, a.y, 1);
+    run(game, DT);
+    expect(a.target).toBe(far);
+    expect(b.target).toBeNull();
+    game.drainEvents();
+
+    const near = dishAt(game, MONKEY_1, 400, a.y, 0);
+    run(game, DT);
+    expect(a.target).toBe(near);
+    expect(b.target).toBe(far);
+    run(game, 0.6);
+    expect(a.carrying).toBe(near);
+    expect(b.target).toBe(far);
+    expect(game.players.map((p) => p.serves)).toEqual([1, 0]);
+    expect(game.drainEvents().filter((e) => e.type === 'claim')).toHaveLength(2);
+  });
+
   it('announces rush once and doubles the actual shared payout including the speedy bonus', () => {
     const game = new Game(0, 'play');
     const [animal] = lineUp(game, MONKEY_1);
@@ -634,6 +656,33 @@ describe('random levels', () => {
 });
 
 describe('bot', () => {
+  it.each([
+    { rush: true, behind: true, owner: 0, steal: true },
+    { rush: false, behind: true, owner: 0, steal: false },
+    { rush: true, behind: false, owner: 0, steal: false },
+    { rush: true, behind: true, owner: 1, steal: false },
+  ] as const)('races for a settled garden dish only as a comeback play: %o', ({ rush, behind, owner, steal }) => {
+    const game = new Game(0, 'play');
+    clearFoam(game);
+    run(game, DT);
+    const [c] = game.customers.active;
+    c.dish = ANIMALS.monkey.menu[0];
+    const rivalDish = makeItem(c.dish.base, c.dish.temp, owner);
+    game.items.add(rivalDish, { x: game.players[1].anchor.x, y: c.y }, { x: 0, y: 0 });
+    if (rush) game.elapsed = ROUND.seconds - ROUND.rushSeconds;
+    game.players[0].money = behind ? 5 : 0;
+    run(game, DT);
+    expect(c.target).toBe(rivalDish);
+    const bot = new Bot(game, 1, 'normal', mulberry32(1));
+    for (let i = 0; i < 120; i++) game.tick(DT, [IDLE, bot.input(DT)]);
+    const catches = game.drainEvents().filter(e => e.type === 'hookCatch');
+    if (steal) expect(catches).toMatchObject([{ item: rivalDish, stolen: true }]);
+    else {
+      expect(catches).toEqual([]);
+      expect(c.target).toBe(rivalDish);
+    }
+  });
+
   function play(d: Difficulty, seed: number): Game {
     // Compare the two bots on the same layout and customer draw, not two random menus.
     const game = new Game(0, 'play', generateLevel(seed), mulberry32(seed));
@@ -642,12 +691,15 @@ describe('bot', () => {
     return game;
   }
 
-  it('plays a real round: even easy serves dishes, and hard clearly beats easy', () => {
-    const seeds = [2, 3, 4];
+  it('plays real rounds: normal sits between playable easy and challenging hard', () => {
+    const seeds = [2, 3, 4, 5, 6, 7];
     const total = (d: Difficulty) => seeds.reduce((s, seed) => s + play(d, seed).players[1].serves, 0);
     const easy = total('easy');
+    const normal = total('normal');
     const hard = total('hard');
     expect(easy).toBeGreaterThanOrEqual(seeds.length * 2);
+    expect(normal).toBeGreaterThan(easy);
+    expect(normal).toBeLessThan(hard);
     expect(hard).toBeGreaterThan(easy * 1.5);
   });
 });
