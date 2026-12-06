@@ -82,23 +82,14 @@ export const BLENDER = {
   singleWaitSeconds: 10,
 };
 
-const QUEUE_RECT: Rect = { x: FIELD.x, y: FIELD.y, w: FIELD.w, h: 170 };
-
-/** Animals walk in from both sides (fair to both stations): dir 1 = left → right, -1 = right → left. */
+/** Each level's garden has one lane per walking direction; 1 and -1 just name the two lanes. */
 export type WalkDir = 1 | -1;
 
 export const QUEUE = {
   ...feel.QUEUE,
-  /** Order area: no collision at all. Dishes that land here attract the animal that ordered them. */
-  rect: QUEUE_RECT,
-  /** Animal positions are body centers; the view draws feet ~24 px lower. One lane per direction. */
-  laneY: { 1: QUEUE_RECT.y + 140, [-1]: QUEUE_RECT.y + 114 } as Record<WalkDir, number>,
-  /** Where each direction enters, stops at the head of its line, and leaves. */
-  entranceX: { 1: FIELD.x - 40, [-1]: FIELD.x + FIELD.w + 40 } as Record<WalkDir, number>,
-  frontX: { 1: FIELD.x + FIELD.w - 60, [-1]: FIELD.x + 60 } as Record<WalkDir, number>,
-  exitX: { 1: FIELD.x + FIELD.w + 50, [-1]: FIELD.x - 50 } as Record<WalkDir, number>,
+  /** Gap between animals in a line, measured along the lane. */
   spacing: 140,
-  pickupRadius: 40, // fetchers stay a bit below the top wall, so they need some reach
+  pickupRadius: 40,
   max: 4,
 };
 

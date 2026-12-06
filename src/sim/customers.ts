@@ -1,20 +1,22 @@
-import { CUSTOMER, QUEUE, ROUND, type WalkDir } from './config';
+import { CUSTOMER, FIELD, QUEUE, ROUND, type WalkDir } from './config';
+import type { Garden } from './garden';
 import type { Item, Owner } from './items';
 import { ANIMALS, ANIMAL_KINDS, dishMatches, type AnimalKind, type Dish, type Stars } from './recipes';
-import type { Vec } from './world';
 
 /**
- * queue:   shuffling slowly along the line toward the exit end
- * fetch:   left the line to walk over and grab a matching dish in the order area
- * leaving: served (carrying the dish) or out of patience, heading for the exit
+ * queue:   shuffling slowly along its lane toward the head of the line
+ * fetch:   left the line to walk over and grab a matching dish on its ribbon
+ * leaving: served (carrying the dish) or out of patience, following the lane to its exit
  */
 export type CustomerState = 'queue' | 'fetch' | 'leaving';
 
 export interface Customer {
   id: number;
   animal: AnimalKind;
-  /** Walking direction along the garden: 1 = left → right, -1 = right → left. */
+  /** Which of the garden's two lanes this animal walks. */
   dir: WalkDir;
+  /** Place in line: arc position along its lane. Frozen while fetching. */
+  s: number;
   dish: Dish;
   state: CustomerState;
   mood: 'happy' | 'angry' | null;
@@ -63,11 +65,6 @@ export function computeTip(stars: Stars, patienceFraction: number, owner: Owner,
   return { total, fast, split };
 }
 
-export function inOrderArea(p: Vec): boolean {
-  const r = QUEUE.rect;
-  return p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
-}
-
 function stepToward(c: Customer, tx: number, ty: number, maxStep: number): number {
   const dx = tx - c.x;
   const dy = ty - c.y;
@@ -89,7 +86,10 @@ export class Customers {
   private spawnTimer = 0;
   private nextDir: WalkDir = 1;
 
-  constructor(private rng: () => number = Math.random) {}
+  constructor(
+    readonly garden: Garden,
+    private rng: () => number = Math.random,
+  ) {}
 
   get active(): Customer[] {
     return this.list.filter((c) => c.state !== 'leaving');
@@ -112,9 +112,13 @@ export class Customers {
     this.assignTargets(items, events);
 
     for (const c of [...this.list]) {
+      const lane = this.garden.lanes[c.dir];
       if (c.state === 'leaving') {
-        stepToward(c, QUEUE.exitX[c.dir], QUEUE.laneY[c.dir], QUEUE.leaveSpeed * dt);
-        if ((c.x - QUEUE.exitX[c.dir]) * c.dir >= 0) this.list.splice(this.list.indexOf(c), 1);
+        // Back onto the lane, then along it and out through its exit.
+        c.s = Math.min(lane.length, c.s + QUEUE.leaveSpeed * dt);
+        const p = lane.at(c.s);
+        stepToward(c, p.x, p.y, QUEUE.leaveSpeed * 1.5 * dt);
+        if (c.s >= lane.length && c.x === p.x && c.y === p.y) this.list.splice(this.list.indexOf(c), 1);
         continue;
       }
 
@@ -127,10 +131,8 @@ export class Customers {
 
       if (c.state === 'fetch' && c.target?.body) {
         const p = c.target.body.position;
-        const r = QUEUE.rect;
-        const tx = Math.min(Math.max(p.x, r.x + 20), r.x + r.w - 20);
-        const ty = Math.min(Math.max(p.y, r.y + 44), r.y + r.h - 20);
-        stepToward(c, tx, ty, QUEUE.fetchSpeed * dt);
+        // Stop short of the top wall so the head stays below the HUD.
+        stepToward(c, p.x, Math.max(p.y, FIELD.y + 44), QUEUE.fetchSpeed * dt);
         if (Math.hypot(p.x - c.x, p.y - c.y) <= QUEUE.pickupRadius) {
           const item = c.target;
           this.leave(c, 'happy');
@@ -140,17 +142,16 @@ export class Customers {
         continue;
       }
 
-      // In line: shuffle toward the front, keeping a gap behind whoever is ahead in this lane.
-      const d = c.dir;
+      // In line: shuffle toward the head, keeping a gap behind whoever is ahead on this lane.
       const ahead = this.list
-        .filter((o) => o !== c && o.state === 'queue' && o.dir === d && isAhead(o, c))
-        .reduce<Customer | null>((best, o) => (!best || o.x * d < best.x * d ? o : best), null);
-      // Positions measured along the walking direction, so one rule serves both lanes.
-      const goal = Math.min(QUEUE.frontX[d] * d, ahead ? ahead.x * d - QUEUE.spacing : Infinity);
-      const dx = goal * d - c.x;
-      c.x += Math.sign(dx) * Math.min(Math.abs(dx), QUEUE.walkSpeed * dt);
-      const dy = QUEUE.laneY[d] - c.y;
-      c.y += Math.sign(dy) * Math.min(Math.abs(dy), QUEUE.fetchSpeed * dt);
+        .filter((o) => o !== c && o.state === 'queue' && o.dir === c.dir && isAhead(o, c))
+        .reduce<Customer | null>((best, o) => (!best || o.s < best.s ? o : best), null);
+      const goal = Math.min(this.garden.front[c.dir], ahead ? ahead.s - QUEUE.spacing : Infinity);
+      const ds = goal - c.s;
+      c.s += Math.sign(ds) * Math.min(Math.abs(ds), QUEUE.walkSpeed * dt);
+      // Back from a fetch: walk to the spot in line first.
+      const p = lane.at(c.s);
+      stepToward(c, p.x, p.y, QUEUE.fetchSpeed * dt);
     }
   }
 
@@ -164,10 +165,11 @@ export class Customers {
     const active = this.active;
     const pairs: { c: Customer; item: Item; distanceSq: number }[] = [];
     for (const item of items) {
-      if (!item.body || !inOrderArea(item.body.position)) continue;
+      if (!item.body || !this.garden.contains(item.body.position)) continue;
       const { x, y } = item.body.position;
       for (const c of active) {
-        if (!dishMatches(c.dish, item.base, item.temp)) continue;
+        // Each animal only fetches from its own ribbon.
+        if (!dishMatches(c.dish, item.base, item.temp) || !this.garden.contains(item.body.position, 0, c.dir)) continue;
         pairs.push({ c, item, distanceSq: (c.x - x) ** 2 + (c.y - y) ** 2 });
       }
     }
@@ -190,13 +192,15 @@ export class Customers {
   }
 
   private leave(c: Customer, mood: 'happy' | 'angry'): void {
+    // Rejoin the lane level with where it stands, never back toward the entrance.
+    c.s = Math.max(c.s, this.garden.lanes[c.dir].nearest(c).s);
     c.state = 'leaving';
     c.mood = mood;
     c.target = null;
   }
 
   private entranceClear(d: WalkDir): boolean {
-    return !this.list.some((c) => c.state === 'queue' && c.dir === d && (c.x - QUEUE.entranceX[d]) * d < QUEUE.spacing);
+    return !this.list.some((c) => c.state === 'queue' && c.dir === d && c.s < QUEUE.spacing);
   }
 
   /** Alternate sides; if the preferred entrance is crowded, use the other one. */
@@ -212,6 +216,7 @@ export class Customers {
     const menu = ANIMALS[animal].menu.filter((d) => d.stars <= maxStars);
     const dish = menu[Math.floor(this.rng() * menu.length)];
     const patience = CUSTOMER.patienceSeconds[dish.stars];
+    const start = this.garden.lanes[dir].at(0);
     this.list.push({
       id: nextId++,
       animal,
@@ -219,8 +224,9 @@ export class Customers {
       state: 'queue',
       mood: null,
       dir,
-      x: QUEUE.entranceX[dir],
-      y: QUEUE.laneY[dir],
+      s: 0,
+      x: start.x,
+      y: start.y,
       patience,
       patienceMax: patience,
       target: null,
@@ -229,7 +235,7 @@ export class Customers {
   }
 }
 
-/** Line order within one lane: further along the walking direction is ahead; ties go to whoever arrived first. */
+/** Line order within one lane: further along it is ahead; ties go to whoever arrived first. */
 function isAhead(o: Customer, c: Customer): boolean {
-  return o.x * c.dir > c.x * c.dir || (o.x === c.x && o.id < c.id);
+  return o.s > c.s || (o.s === c.s && o.id < c.id);
 }

@@ -7,7 +7,7 @@ import { ItemField, type Item, type PlayerId } from './items';
 import { Player, type PlayerContext, type PlayerInput } from './players';
 import { dishMatches, type Temp } from './recipes';
 import { BRITTLE_MIN_SPEED, classicLevel, type Level } from './level';
-import { createWorld, pointBlocked, removeObstacle, type World } from './world';
+import { createWorld, moveStations, pointBlocked, removeObstacle, tracePath, type Vec, type World } from './world';
 
 const { Engine, Events } = Matter;
 
@@ -40,9 +40,9 @@ export class Game {
     level: Level = classicLevel(),
     orderRng: () => number = Math.random,
   ) {
-    this.customers = new Customers(orderRng);
     this.screen = screen;
     this.world = createWorld(level);
+    this.customers = new Customers(this.world.garden, orderRng);
     this.blenders = level.blenders.map(() => new Blender());
     this.items = new ItemField(this.world.engine);
     // Sides swap every round so neither player keeps the closer processing zone.
@@ -118,6 +118,7 @@ export class Game {
     this.elapsed += dt;
     if (!wasRush && this.rushHour) this.emit({ type: 'rushHour' });
 
+    moveStations(this.world, this.now);
     this.players.forEach((p, i) => p.update(dt, inputs[i], this.playerCtx));
 
     const subMs = PHYSICS.stepMs / PHYSICS.substeps;
@@ -126,6 +127,8 @@ export class Game {
       this.flushDeferred();
     }
     for (const { item, at } of this.items.update(this.now)) this.emit({ type: 'despawn', item, at });
+    // A product that has come to rest may go back into its blender again.
+    for (const item of this.items.list) if (item.stoppedAt !== null) item.ejectedBy = null;
 
     this.blenders.forEach((blender, i) => {
       const wasBlending = blender.state === 'blending';
@@ -191,6 +194,7 @@ export class Game {
   private absorb(index: number, item: Item): void {
     const blender = this.blenders[index];
     if (!item.body || !blender.canAccept) return; // full: the solid shell bounces it away
+    if (item.ejectedBy === index) return; // just spat out: a rebound must not swallow it again
     const at = { ...item.body.position };
     this.items.remove(item);
     blender.insert(item);
@@ -198,19 +202,47 @@ export class Game {
   }
 
   private eject(index: number, item: Item, blended: boolean): void {
-    // Slide out toward the staff stations, starting just outside the intake ring so the product
-    // isn't sucked straight back in.
-    const center = this.world.level.blenders[index];
-    const radius = this.world.level.blenderRadius;
-    const { intakeMargin } = BLENDER;
-    const [a, b] = STAFF.slots.map((s) => s.anchor);
-    const dx = (a.x + b.x) / 2 - center.x;
-    const dy = (a.y + b.y) / 2 - center.y;
-    const len = Math.hypot(dx, dy);
-    const off = radius + intakeMargin + ITEM.radius + 2;
-    const pos = { x: center.x + (dx / len) * off, y: center.y + (dy / len) * off };
-    this.items.add(item, pos, { x: (dx / len) * BLENDER.ejectSpeed, y: (dy / len) * BLENDER.ejectSpeed });
+    const center = this.world.blenderCenters[index];
+    const off = this.world.level.blenderRadius + BLENDER.intakeMargin + ITEM.radius + 2;
+    const d = this.ejectDirection(index);
+    const pos = { x: center.x + d.x * off, y: center.y + d.y * off };
+    this.items.add(item, pos, { x: d.x * BLENDER.ejectSpeed, y: d.y * BLENDER.ejectSpeed });
+    item.ejectedBy = index;
     this.emit({ type: 'eject', item, at: pos, blended, blender: index });
+  }
+
+  /**
+   * Slide the product out toward the staff, but along a glide that won't rebound into any
+   * blender's intake or come to rest in the garden (a free delivery). Starts just outside the
+   * intake ring so it isn't sucked straight back in.
+   */
+  private ejectDirection(index: number): Vec {
+    const w = this.world;
+    const center = w.blenderCenters[index];
+    const off = w.level.blenderRadius + BLENDER.intakeMargin + ITEM.radius + 2;
+    const intake = w.level.blenderRadius + BLENDER.intakeMargin + ITEM.radius + 1;
+    const [a, b] = STAFF.slots.map((s) => s.anchor);
+    const toStaff = Math.atan2((a.y + b.y) / 2 - center.y, (a.x + b.x) / 2 - center.x);
+    let best: { d: Vec; score: number } | null = null;
+    const steps = 32;
+    for (let k = 0; k < steps; k++) {
+      // Alternate sides of the staff direction: 0, +1, -1, +2, -2, ...
+      const turn = Math.ceil(k / 2) * (k % 2 ? 1 : -1) * ((2 * Math.PI) / steps);
+      const d = { x: Math.cos(toStaff + turn), y: Math.sin(toStaff + turn) };
+      const start = { x: center.x + d.x * off, y: center.y + d.y * off };
+      if (pointBlocked(w, start) || w.planes.some(({ n, c }) => n.x * start.x + n.y * start.y < c + ITEM.radius)) continue;
+      const path = tracePath(w, start, d, BLENDER.ejectSpeed, 3);
+      let swallowed = false;
+      for (let i = 1; i < path.length && !swallowed; i++) {
+        swallowed = w.blenderCenters.some((c) => segmentDistance(path[i - 1], path[i], c) < intake);
+      }
+      if (swallowed) continue;
+      // Ending in the garden is allowed only when nothing better exists.
+      const score = Math.abs(turn) + (w.garden.contains(path[path.length - 1]) ? 10 : 0);
+      if (!best || score < best.score) best = { d, score };
+      if (score === Math.abs(turn)) break; // alternating order: the first clean one is the closest
+    }
+    return best?.d ?? { x: Math.cos(toStaff), y: Math.sin(toStaff) };
   }
 
   /** Called by the customer the moment it reaches the dish it walked over to. */
@@ -231,4 +263,12 @@ export class Game {
     for (const p of this.players) p.money -= CUSTOMER.angryPenalty;
     this.emit({ type: 'angry', customer: c });
   }
+}
+
+function segmentDistance(a: Vec, b: Vec, p: Vec): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy || 1;
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2));
+  return Math.hypot(a.x + dx * t - p.x, a.y + dy * t - p.y);
 }

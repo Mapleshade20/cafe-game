@@ -1,10 +1,11 @@
 import Phaser from 'phaser';
-import { BLENDER, FIELD, QUEUE, STAFF, type Rect } from '../sim/config';
+import { BLENDER, FIELD, STAFF, type Rect } from '../sim/config';
 import type { Game } from '../sim/game';
 import type { RawBase } from '../sim/recipes';
-import type { ZoneKind } from '../sim/level';
-import { PAL, buildLevelWalls, obstacleKey, zoneKey } from './art';
-import { ART, artImage, makeTexture, pixelArc, snap } from './pixel';
+import { trackOffset, type Track, type ZoneKind } from '../sim/level';
+import type { Vec } from '../sim/world';
+import { GARDEN_PALETTES, PAL, buildGardenTexture, buildLevelWalls, obstacleKey, zoneKey } from './art';
+import { ART, artImage, makeTexture, pixelArc, pixelLine, snap } from './pixel';
 import { COLORS, DEPTH, FONT, css } from './theme';
 
 export const LIQUID: Record<RawBase, number> = { grass: 0x6cc04a, banana: 0xffd84a, potato: 0xd9b98a };
@@ -15,11 +16,28 @@ interface BlenderView {
   blades: Phaser.GameObjects.Image;
   angle: number;
   kick: number;
+  plaque: Rider[];
+}
+
+type Transformable = Phaser.GameObjects.GameObject & Phaser.GameObjects.Components.Transform;
+
+/** A decoration that rides along with a sliding station, offset from where it was created. */
+interface Rider {
+  obj: Transformable;
+  home: Vec;
+}
+
+function riders(objs: Transformable[]): Rider[] {
+  return objs.map((obj) => ({ obj, home: { x: obj.x, y: obj.y } }));
 }
 
 /** Everything that isn't an item, a player or an animal: room, zones, obstacles, blenders. */
 export class Stage {
-  private grills: { img: Phaser.GameObjects.Image; kind: ZoneKind; rect: Rect }[] = [];
+  private grills: { img: Phaser.GameObjects.Image; kind: ZoneKind; rect: Rect; track?: Track; parts: Rider[] }[] = [];
+  /** Interpolated blender centers for this frame (stations may slide on tracks). */
+  readonly blenderCenters: Vec[] = [];
+  private rushLayers: Phaser.GameObjects.GameObject[] = [];
+  private leaves: Phaser.GameObjects.Particles.ParticleEmitter;
   private obstacles = new Map<number, Phaser.GameObjects.Image>();
   private kicks = new Map<number, number>();
   private blenders: BlenderView[] = [];
@@ -35,11 +53,42 @@ export class Stage {
     const level = game.world.level;
     buildRugTextures(scene);
 
+    const garden = game.world.garden;
     artImage(scene, FIELD.x, FIELD.y, 'floor').setOrigin(0).setDepth(DEPTH.floor);
-    artImage(scene, QUEUE.rect.x, QUEUE.rect.y, 'strip').setOrigin(0).setDepth(DEPTH.floor + 1);
+    // Rush hour: the floor warms to a sunset glow and the garden turns autumn gold.
+    const sunset = scene.add.rectangle(FIELD.x, FIELD.y, FIELD.w, FIELD.h, 0xff8a2a).setOrigin(0).setDepth(DEPTH.floor + 0.5).setAlpha(0);
+    buildGardenTexture(scene, garden, 'garden', GARDEN_PALETTES.day);
+    buildGardenTexture(scene, garden, 'garden-rush', GARDEN_PALETTES.rush);
+    artImage(scene, 0, 0, 'garden').setOrigin(0).setDepth(DEPTH.floor + 1);
+    const rushGarden = artImage(scene, 0, 0, 'garden-rush').setOrigin(0).setDepth(DEPTH.floor + 1.5).setAlpha(0);
+    this.rushLayers = [sunset, rushGarden];
+    this.leaves = scene.add
+      .particles(0, 0, 'p-px', {
+        emitting: false,
+        frequency: 90,
+        lifespan: 9000,
+        x: { min: FIELD.x, max: FIELD.x + FIELD.w },
+        y: FIELD.y - 4,
+        speedY: { min: 40, max: 80 },
+        speedX: { min: -30, max: 30 },
+        scale: { min: ART, max: ART * 2 },
+        color: [0xe0483c, 0xffb02e, 0xd9732a, 0xffd04a],
+        alpha: { start: 1, end: 0.6 },
+      })
+      .setDepth(DEPTH.shadows);
     // Everything outside the level outline. Above the animals, so they walk in from under the walls.
-    buildLevelWalls(scene, level, 'level-walls');
+    buildLevelWalls(scene, level, garden.doors, 'level-walls');
     artImage(scene, 0, 0, 'level-walls').setOrigin(0).setDepth(DEPTH.walls);
+
+    // Rails under stations that slide back and forth.
+    const rails = scene.add.graphics().setDepth(DEPTH.floor + 2);
+    const rail = (c: Vec, t: Track | undefined) => {
+      if (!t) return;
+      pixelLine(rails, c.x - t.dx, c.y - t.dy, c.x + t.dx, c.y + t.dy, 0x7a4a2a, 0.55, ART * 3);
+      pixelLine(rails, c.x - t.dx, c.y - t.dy, c.x + t.dx, c.y + t.dy, 0xd89a5c, 0.6, ART);
+    };
+    for (const z of level.zones) rail({ x: z.rect.x + z.rect.w / 2, y: z.rect.y + z.rect.h / 2 }, z.track);
+    for (const b of level.blenders) rail(b, b.track);
 
     STAFF.slots.forEach((slot, i) => {
       artImage(scene, slot.rect.x, slot.rect.y + 4, `rug-${i}`).setOrigin(0).setDepth(DEPTH.stations);
@@ -48,17 +97,17 @@ export class Stage {
     for (const z of level.zones) {
       const r = z.rect;
       const img = artImage(scene, r.x, r.y, zoneKey(scene, z.kind, r.w, r.h)).setOrigin(0).setDepth(DEPTH.zones);
-      this.grills.push({ img, kind: z.kind, rect: r });
       if (z.kind === 'grill') zoneKey(scene, 'grill', r.w, r.h, 1);
-      this.plaque(r.x + r.w / 2, r.y - 2, z.kind === 'freeze' ? 'FREEZE' : 'GRILL', z.kind === 'freeze' ? COLORS.iceDeep : COLORS.fire);
+      const parts = this.plaque(r.x + r.w / 2, r.y - 2, z.kind === 'freeze' ? 'FREEZE' : 'GRILL', z.kind === 'freeze' ? COLORS.iceDeep : COLORS.fire);
       const zoneRect = new Phaser.Geom.Rectangle(r.x + 6, r.y + 6, r.w - 12, r.h - 12);
       const cfg: Phaser.Types.GameObjects.Particles.ParticleEmitterConfig =
         z.kind === 'freeze'
           ? { frequency: 220, lifespan: 1400, speedY: { min: 6, max: 18 }, speedX: { min: -8, max: 8 }, scale: ART, alpha: { start: 0.9, end: 0 }, tint: [0xffffff, 0xeaf8ff] }
           : { frequency: 90, lifespan: { min: 500, max: 1000 }, speedY: { min: -60, max: -25 }, speedX: { min: -10, max: 10 }, scale: { start: ART, end: ART * 0.5 }, color: [0xfff1a8, 0xffd04a, 0xff7a2a, 0xb8301a], alpha: { start: 1, end: 0 } };
-      scene.add
+      const emitter = scene.add
         .particles(0, 0, z.kind === 'freeze' ? 'p-snow' : 'p-px', { ...cfg, emitZone: { type: 'random', source: zoneRect } as never })
         .setDepth(DEPTH.zones + 1);
+      this.grills.push({ img, kind: z.kind, rect: r, track: z.track, parts: riders([...parts, emitter]) });
     }
     scene.time.addEvent({
       delay: 140,
@@ -78,19 +127,21 @@ export class Stage {
     }
 
     level.blenders.forEach((c) => {
+      this.blenderCenters.push({ x: c.x, y: c.y });
       const s = level.blenderRadius / BLENDER.radius; // art is drawn for the default size
       const base = scene.add.image(0, 0, 'blender-base').setScale(ART);
       const liquid = scene.add.image(0, 0, 'blender-liquid').setScale(ART).setVisible(false);
       const blades = scene.add.image(0, 0, 'blender-blades-0').setScale(ART);
       const glass = scene.add.image(0, 0, 'blender-glass').setScale(ART);
       const root = scene.add.container(snap(c.x), snap(c.y), [base, liquid, blades, glass]).setDepth(DEPTH.blender).setScale(s);
-      this.blenders.push({ root, liquid, blades, angle: 0, kick: 0 });
-      this.plaque(c.x, c.y - level.blenderRadius - 24, 'BLENDER', 0x56a35a);
+      const plaque = riders(this.plaque(c.x, c.y - level.blenderRadius - 24, 'BLENDER', 0x56a35a));
+      this.blenders.push({ root, liquid, blades, angle: 0, kick: 0, plaque });
     });
     this.gfx = scene.add.graphics().setDepth(DEPTH.blender + 1);
   }
 
-  private plaque(x: number, y: number, text: string, color: number): void {
+  /** Returns the plaque's parts so a moving station can carry it along. */
+  private plaque(x: number, y: number, text: string, color: number): Transformable[] {
     const t = this.scene.add
       .text(snap(x), snap(y), text, { fontFamily: FONT.pixel, fontSize: '16px', color: '#ffffff' })
       .setOrigin(0.5)
@@ -104,7 +155,14 @@ export class Stage {
         p.rect(2, 1, w - 4, 1, '#ffffff55');
       });
     }
-    artImage(this.scene, x, y, key).setDepth(DEPTH.zones + 2);
+    return [t, artImage(this.scene, x, y, key).setDepth(DEPTH.zones + 2)];
+  }
+
+  /** Rush hour: fade in the sunset floor and autumn garden, and let the leaves fall. */
+  setRush(): void {
+    this.scene.tweens.add({ targets: this.rushLayers[0], alpha: 0.14, duration: 1500 });
+    this.scene.tweens.add({ targets: this.rushLayers[1], alpha: 1, duration: 1500 });
+    this.leaves.start();
   }
 
   kickHay(bodyId: number, strength: number): void {
@@ -122,7 +180,22 @@ export class Stage {
     this.obstacles.delete(bodyId);
   }
 
-  update(dt: number, time: number, lerpBody: (id: number, x: number, y: number) => { x: number; y: number }): void {
+  /** `simTime` is the interpolated sim clock, which drives the stations' tracks. */
+  update(dt: number, time: number, simTime: number, lerpBody: (id: number, x: number, y: number) => { x: number; y: number }): void {
+    for (const g of this.grills) {
+      if (!g.track) continue;
+      const o = trackOffset(g.track, simTime);
+      const sx = snap(o.x);
+      const sy = snap(o.y);
+      g.img.setPosition(snap(g.rect.x) + sx, snap(g.rect.y) + sy);
+      for (const r of g.parts) r.obj.setPosition(r.home.x + sx, r.home.y + sy);
+    }
+    this.game.world.level.blenders.forEach((c, i) => {
+      const o = trackOffset(c.track, simTime);
+      this.blenderCenters[i] = { x: c.x + o.x, y: c.y + o.y };
+      for (const r of this.blenders[i].plaque) r.obj.setPosition(r.home.x + snap(o.x), r.home.y + snap(o.y));
+    });
+
     // Obstacles follow their (interpolated) bodies and wobble when hit.
     for (const o of this.game.world.obstacles) {
       const img = this.obstacles.get(o.body.id);
@@ -141,7 +214,7 @@ export class Stage {
     let anyBlending = false;
     this.game.blenders.forEach((b, i) => {
       const v = this.blenders[i];
-      const center = level.blenders[i];
+      const center = this.blenderCenters[i];
       const state = b.state;
       anyBlending ||= state === 'blending';
       v.kick = Math.max(0, v.kick - dt * 4);

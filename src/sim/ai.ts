@@ -1,5 +1,5 @@
-import { AIM, BLENDER, ITEM, PLAYER, QUEUE, THROW } from './config';
-import { inOrderArea, type Customer } from './customers';
+import { AIM, BLENDER, ITEM, PLAYER, THROW, type WalkDir } from './config';
+import type { Customer } from './customers';
 import type { Game } from './game';
 import { isRawPlain, type Item, type PlayerId } from './items';
 import type { Player, PlayerInput } from './players';
@@ -36,8 +36,8 @@ type Plan =
   | { kind: 'wait'; seconds: number };
 
 type Goal =
-  /** End in the garden with this temperature. */
-  | { kind: 'serve'; temp: Temp }
+  /** End on this lane's ribbon with this temperature. */
+  | { kind: 'serve'; temp: Temp; dir: WalkDir }
   /** Get absorbed by this blender. */
   | { kind: 'blend'; blender: number };
 
@@ -132,7 +132,7 @@ export class Bot {
     // A processed dish in hand must be thrown (the hook is locked): deliver it if anyone wants it.
     if (hand && !isRawPlain(hand)) {
       const c = orders.find((o) => o.dish.base === hand.base);
-      const shot = c && this.findShot(hand, { kind: 'serve', temp: c.dish.temp });
+      const shot = c && this.findShot(hand, { kind: 'serve', temp: c.dish.temp, dir: c.dir });
       if (shot) return shot;
       // No delivery line in sight: lob it out of the way, toward the garden corners.
       return this.noisy({ kind: 'throw', angle: AIM_CENTER + (this.rng() < 0.5 ? -1 : 1) * AIM_HALF * 0.9, charge: 0.4 });
@@ -154,7 +154,7 @@ export class Bot {
       const base = c.dish.base;
       if (isRawBase(base)) {
         const item = { ...hand, base } as Item;
-        const shot = this.findShot(item, { kind: 'serve', temp: c.dish.temp });
+        const shot = this.findShot(item, { kind: 'serve', temp: c.dish.temp, dir: c.dir });
         if (shot) return me.selected === base ? shot : { kind: 'select', base, then: shot };
         continue;
       }
@@ -166,7 +166,7 @@ export class Bot {
     // throw can leave a useful dish for a hook, rather than waiting for a perfect bank.
     const simple = candidates.find((c) => isRawBase(c.dish.base));
     if (simple && isRawBase(simple.dish.base)) {
-      const zone = g.world.level.zones.find((z) => z.kind === (simple.dish.temp === 'iced' ? 'freeze' : 'grill'));
+      const zone = g.world.zones.find((z) => z.kind === (simple.dish.temp === 'iced' ? 'freeze' : 'grill'));
       if (zone) {
         const { x, y, w, h } = zone.rect;
         const angle = Math.atan2(y + h / 2 - me.anchor.y, x + w / 2 - me.anchor.x);
@@ -210,7 +210,7 @@ export class Bot {
       if (isRawPlain(item)) continue;
       // Only settled dishes: never yank back something still flying toward the garden.
       if (item.stoppedAt === null) continue;
-      if (inOrderArea(pos)) {
+      if (this.game.world.garden.contains(pos)) {
         // Behind in the final rush: risk a hook racing the customer to a rival's delivery.
         if (!chaseSteal || item.owner !== rival.id || !this.game.customers.list.some((c) => c.target === item)) continue;
       } else if (!orders.some((c) => c.dish.base === item.base)) continue;
@@ -268,27 +268,25 @@ export class Bot {
     const muzzle = { x: me.anchor.x + dir.x * off, y: me.anchor.y + dir.y * off };
     const speed = THROW.minSpeed + (THROW.maxSpeed - THROW.minSpeed) * charge;
     const path = tracePath(this.game.world, muzzle, dir, speed, THROW.previewBounces);
-    const level = this.game.world.level;
-    const intake = level.blenderRadius + BLENDER.intakeMargin + ITEM.radius;
+    const world = this.game.world;
+    const intake = world.level.blenderRadius + BLENDER.intakeMargin + ITEM.radius;
 
     let temp = item.temp;
     for (let k = 1; k < path.length; k++) {
       const a = path[k - 1];
       const b = path[k];
       // Passing a blender's intake ring swallows the item.
-      const hitBlender = level.blenders.findIndex((c) => segDist(a, b, c) < intake + 4);
+      const hitBlender = world.blenderCenters.findIndex((c) => segDist(a, b, c) < intake + 4);
       if (hitBlender >= 0) return goal.kind === 'blend' && goal.blender === hitBlender && this.game.blenders[hitBlender].canAccept;
       // Zones crossed along the way, in order: the last one wins.
-      const crossed = level.zones
+      const crossed = world.zones
         .map((z) => ({ z, t: segRectEntry(a, b, z.rect, ITEM.radius * 0.6) }))
         .filter((x) => x.t !== null)
         .sort((x, y) => x.t! - y.t!);
       for (const { z } of crossed) temp = z.kind === 'freeze' ? 'iced' : 'grilled';
     }
     if (goal.kind === 'blend') return false;
-    const end = path[path.length - 1];
-    const r = QUEUE.rect;
-    return temp === goal.temp && end.y > r.y + 24 && end.y < r.y + r.h - 24 && end.x > r.x + 60 && end.x < r.x + r.w - 60;
+    return temp === goal.temp && world.garden.contains(path[path.length - 1], 24, goal.dir);
   }
 }
 

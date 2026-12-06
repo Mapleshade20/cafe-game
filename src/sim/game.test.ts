@@ -1,13 +1,14 @@
 import Matter from 'matter-js';
 import { describe, expect, it } from 'vitest';
 import { BLENDER, FIELD, ITEM, QUEUE, ROUND, STAFF, THROW, ZONES } from './config';
+import { Garden } from './garden';
 import { computeTip, maxStarsAt, spawnIntervalAt, type Customer } from './customers';
 import { Game } from './game';
 import { makeItem, type Item } from './items';
 import type { PlayerInput } from './players';
 import { ANIMALS, blend, ingredientsOf, type Dish } from './recipes';
 import { Bot, type Difficulty } from './ai';
-import { classicLevel, generateLevel, insideConvex, mulberry32, obstacleBounds, obstacleHull } from './level';
+import { GARDEN_NAMES, classicLevel, generateLevel, insideConvex, mulberry32, obstacleBounds, obstacleHull, rectDistance, type Level } from './level';
 import { pointBlocked, tracePath } from './world';
 
 const IDLE: PlayerInput = { turn: 0, throwHeld: false, hook: false, cycle: false };
@@ -32,6 +33,15 @@ function quietGame(): Game {
   return game;
 }
 
+/** A generated level using the named garden template (first seed that draws it). */
+function levelWithGarden(name: string): Level {
+  for (let seed = 1; seed < 5000; seed++) {
+    const level = generateLevel(seed);
+    if (level.garden.name === name) return level;
+  }
+  throw new Error(`no seed draws ${name}`);
+}
+
 function clearFoam(game: Game): void {
   // Park them in the lower-left corner, away from P1's lanes and the staff slots.
   game.world.foams.forEach((f, i) => Matter.Body.setPosition(f, { x: 80 + i * 110, y: 600 }));
@@ -39,6 +49,15 @@ function clearFoam(game: Game): void {
 
 function pos(item: Item) {
   return item.body!.position;
+}
+
+/** The classic garden: a ribbon along the top wall, centered 94 px below it with a 96 px reach. */
+const GARDEN = { top: FIELD.y, bottom: FIELD.y + 94 + 96 };
+
+function expectOnLane(game: Game, c: Customer): void {
+  const p = game.world.garden.lanes[c.dir].at(c.s);
+  expect(c.x).toBeCloseTo(p.x, 6);
+  expect(c.y).toBeCloseTo(p.y, 6);
 }
 
 describe('recipes', () => {
@@ -224,6 +243,23 @@ describe('blender', () => {
     expect(a).toMatchObject({ base: 'potato', temp: 'grilled', owner: 1 });
   });
 
+  it('spits a product clear of a wall right in front of it instead of swallowing it again', () => {
+    // A heavy block in the staff direction used to bounce the product straight back into the intake.
+    const toStaff = Math.atan2(STAFF.slots[0].anchor.y - center.y, (STAFF.slots[0].anchor.x + STAFF.slots[1].anchor.x) / 2 - center.x);
+    const wall = { kind: 'heavy' as const, x: center.x + Math.cos(toStaff) * 105, y: center.y + Math.sin(toStaff) * 105, w: 120, h: 40, angle: toStaff + Math.PI / 2 };
+    const game = new Game(0, 'play', { ...classicLevel(), obstacles: [wall] });
+    (game.customers as unknown as { spawnTimer: number }).spawnTimer = 1e9;
+    const a = makeItem('potato', 'plain', 1);
+    shootAtBlender(game, a, -Math.PI / 2);
+    run(game, 0.4 + BLENDER.singleWaitSeconds + 6);
+    const absorbs = game.drainEvents().filter((e) => e.type === 'absorb');
+    expect(absorbs).toHaveLength(1);
+    expect(game.blenders[0].contents).toEqual([]);
+    expect(game.items.list).toEqual([a]);
+    expect(a.stoppedAt).not.toBeNull();
+    expect(Math.hypot(pos(a).x - center.x, pos(a).y - center.y)).toBeGreaterThan(radius + BLENDER.intakeMargin + ITEM.radius);
+  });
+
   it('bounces a third item off the shell while blending', () => {
     const game = quietGame();
     shootAtBlender(game, makeItem('grass', 'plain', 0), Math.PI);
@@ -329,19 +365,19 @@ describe('order area', () => {
   it('has no collision: a throw flies straight through the area to the top wall', () => {
     const game = quietGame();
     const item = makeItem('grass', 'plain', 0);
-    game.items.add(item, { x: 640, y: QUEUE.rect.y + QUEUE.rect.h + 20 }, { x: 0, y: -10 });
+    game.items.add(item, { x: 640, y: GARDEN.bottom + 20 }, { x: 0, y: -10 });
     let minY = Infinity;
     for (let i = 0; i < 60; i++) {
       game.tick(DT, [IDLE, IDLE]);
       minY = Math.min(minY, pos(item).y);
     }
-    expect(minY).toBeLessThan(QUEUE.rect.y + ITEM.radius + 4);
+    expect(minY).toBeLessThan(GARDEN.top + ITEM.radius + 4);
   });
 
   it('a dish landing in the area draws only the animal that ordered it, who walks over and takes it', () => {
     const game = new Game(0, 'play');
     const [monkey, penguin] = lineUp(game, MONKEY_1, PENGUIN_1);
-    const dish = dishAt(game, MONKEY_1, 900, QUEUE.rect.y + 60);
+    const dish = dishAt(game, MONKEY_1, 900, GARDEN.top + 60);
     run(game, DT);
     expect(monkey.state).toBe('fetch');
     expect(penguin.state).toBe('queue');
@@ -351,14 +387,14 @@ describe('order area', () => {
     expect(game.players[1].money).toBe(7.5); // 1-star, served with more than half patience left
     expect(game.players[1].serves).toBe(1);
     expect(penguin.state).toBe('queue');
-    expect(penguin.y).toBe(QUEUE.laneY[penguin.dir]);
+    expectOnLane(game, penguin);
   });
 
   it('ignores wrong dishes in the area and matching dishes outside it', () => {
     const game = new Game(0, 'play');
     const [monkey] = lineUp(game, MONKEY_1);
-    dishAt(game, PENGUIN_1, 640, QUEUE.rect.y + 60);
-    dishAt(game, MONKEY_1, 640, QUEUE.rect.y + QUEUE.rect.h + 60);
+    dishAt(game, PENGUIN_1, 640, GARDEN.top + 60);
+    dishAt(game, MONKEY_1, 640, GARDEN.bottom + 30);
     run(game, 2);
     expect(monkey.state).toBe('queue');
     expect(game.players.map((p) => p.money)).toEqual([0, 0]);
@@ -405,13 +441,13 @@ describe('order area', () => {
   it('gives up and rejoins the line when the dish is knocked out of the area', () => {
     const game = new Game(0, 'play');
     const [monkey] = lineUp(game, MONKEY_1);
-    const dish = dishAt(game, MONKEY_1, 1100, QUEUE.rect.y + 60);
+    const dish = dishAt(game, MONKEY_1, 1100, GARDEN.top + 60);
     run(game, 0.2);
     expect(monkey.state).toBe('fetch');
     Matter.Body.setPosition(dish.body!, { x: 1100, y: 420 });
     run(game, 1.5);
     expect(monkey.state).toBe('queue');
-    expect(monkey.y).toBe(QUEUE.laneY[monkey.dir]);
+    expectOnLane(game, monkey);
     expect(game.items.list).toContain(dish);
   });
 
@@ -419,22 +455,23 @@ describe('order area', () => {
     const game = new Game(0, 'play');
     const [a, b] = lineUp(game, MONKEY_1, MONKEY_1);
     const nearB = b.x < a.x ? b.x : a.x;
-    dishAt(game, MONKEY_1, nearB, QUEUE.rect.y + 40);
+    dishAt(game, MONKEY_1, nearB, GARDEN.top + 40);
     run(game, DT);
     const [near, far] = b.x < a.x ? [b, a] : [a, b];
     expect(near.state).toBe('fetch');
     expect(far.state).toBe('queue');
   });
 
-  it('animals come in from both sides, walk their own lane toward the far end and keep their spacing', () => {
+  it('animals come in on both lanes, walk them toward the head of the line and keep their spacing', () => {
     const game = new Game(0, 'play');
+    const garden = game.world.garden;
     let maxActive = 0;
     let minGap = Infinity;
     for (let i = 0; i < 60 * 40; i++) {
       game.tick(DT, [IDLE, IDLE]);
       for (const d of [1, -1] as const) {
-        const xs = game.customers.list.filter((c) => c.state === 'queue' && c.dir === d).map((c) => c.x).sort((p, q) => p - q);
-        for (let k = 1; k < xs.length; k++) minGap = Math.min(minGap, xs[k] - xs[k - 1]);
+        const ss = game.customers.list.filter((c) => c.state === 'queue' && c.dir === d).map((c) => c.s).sort((p, q) => p - q);
+        for (let k = 1; k < ss.length; k++) minGap = Math.min(minGap, ss[k] - ss[k - 1]);
       }
       maxActive = Math.max(maxActive, game.customers.active.length);
     }
@@ -442,15 +479,40 @@ describe('order area', () => {
     expect(maxActive).toBeLessThanOrEqual(QUEUE.max);
     expect(minGap).toBeGreaterThan(QUEUE.spacing - 2);
     const active = game.customers.active;
-    // Spawns alternate sides, so both lanes are used and each animal sits on its own lane.
+    // Spawns alternate lanes, so both are used and each animal stands on its own lane.
     expect(new Set(active.map((c) => c.dir)).size).toBe(2);
     for (const c of active) {
-      expect(c.y).toBe(QUEUE.laneY[c.dir]);
-      expect((c.x - QUEUE.entranceX[c.dir]) * c.dir).toBeGreaterThan(0);
-      expect((QUEUE.frontX[c.dir] - c.x) * c.dir).toBeGreaterThanOrEqual(0);
+      expectOnLane(game, c);
+      expect(c.s).toBeGreaterThan(0);
+      expect(c.s).toBeLessThanOrEqual(garden.front[c.dir]);
     }
-    const leftToRight = active.filter((c) => c.dir === 1).map((c) => c.x);
-    expect(Math.max(...leftToRight)).toBeGreaterThan(QUEUE.entranceX[1] + 900);
+    // Classic lanes run straight along the top in opposite directions.
+    expect(garden.lanes[1].at(0).x).toBeLessThan(FIELD.x);
+    expect(garden.lanes[-1].at(0).x).toBeGreaterThan(FIELD.x + FIELD.w);
+    expect(Math.max(...active.filter((c) => c.dir === 1).map((c) => c.s))).toBeGreaterThan(900);
+  });
+
+  it('on a winding lane, a served animal rejoins its lane and leaves through its exit', () => {
+    // Sinkhole: in from the top, out through a burrow in the middle of the room.
+    const level = levelWithGarden('Sinkhole');
+    const game = new Game(0, 'play', level);
+    const garden = game.world.garden;
+    expect(garden.doors.some((d) => d.kind === 'burrow')).toBe(true);
+    const [monkey] = lineUp(game, MONKEY_1);
+    (game.customers as unknown as { spawnTimer: number }).spawnTimer = 1e9;
+    for (let i = 0; i < 60 * 20 && monkey.s < garden.front[monkey.dir]; i++) game.tick(DT, [IDLE, IDLE]);
+    expectOnLane(game, monkey);
+    expect(monkey.s).toBeCloseTo(garden.front[monkey.dir], 0);
+    // Deliver beside the lane, a little behind the animal.
+    const lane = garden.lanes[monkey.dir];
+    const spot = lane.at(monkey.s - 60);
+    const t = lane.tangent(monkey.s - 60);
+    const dish = dishAt(game, MONKEY_1, spot.x - t.y * 40, spot.y + t.x * 40);
+    expect(garden.contains(pos(dish), 0, monkey.dir)).toBe(true);
+    run(game, 3);
+    expect(monkey).toMatchObject({ state: 'leaving', carrying: dish });
+    run(game, 3);
+    expect(game.customers.list).not.toContain(monkey);
   });
 
   it('an animal that runs out of patience leaves and costs both players $3', () => {
@@ -518,7 +580,7 @@ describe('events for the view', () => {
     animal.dish = ANIMALS.monkey.menu[0];
     game.drainEvents();
     const dish = makeItem(animal.dish.base, animal.dish.temp, 0);
-    game.items.add(dish, { x: animal.x + 60, y: QUEUE.rect.y + 60 }, { x: 0, y: 0 });
+    game.items.add(dish, { x: animal.x + 60, y: GARDEN.top + 60 }, { x: 0, y: 0 });
     run(game, 3);
     const events = game.drainEvents().filter((e) => e.type === 'claim' || e.type === 'serve');
     expect(events.map((e) => e.type)).toEqual(['claim', 'serve']);
@@ -542,17 +604,36 @@ describe('random levels', () => {
 
   it('every generated level is playable, mirror-symmetric and leaves the garden and stations clear', () => {
     const kinds = new Set<string>();
+    const gardens = new Set<string>();
     const profiles = new Set<string>();
     const angles = new Set<number>();
+    let moving = 0;
     for (const seed of seeds) {
       const level = generateLevel(seed);
-      kinds.add(level.name);
-      const r = QUEUE.rect;
-      for (const p of [{ x: r.x, y: r.y + r.h }, { x: r.x + r.w, y: r.y + r.h }]) expect(insideConvex(level.shape, p, -0.01)).toBe(true);
+      kinds.add(level.name.split(' ')[0]);
+      gardens.add(level.garden.name);
+      const garden = new Garden(level.garden);
       for (const s of STAFF.slots) expect(insideConvex(level.shape, s.anchor, 30)).toBe(true);
+      for (const d of [1, -1] as const) {
+        // Heads of the line stand inside the walls, with bubbles below the HUD.
+        const head = garden.lanes[d].at(garden.front[d]);
+        expect(insideConvex(level.shape, head, 30)).toBe(true);
+        expect(head.y).toBeGreaterThan(FIELD.y + 99);
+        expect(garden.front[d]).toBeGreaterThan(QUEUE.spacing + 120);
+      }
+      for (const door of garden.doors) {
+        if (door.kind === 'burrow') expect(insideConvex(level.shape, door.at, 59)).toBe(true);
+        // A gate sits on the outline: just inside one step back, outside one step on.
+        else expect(insideConvex(level.shape, { x: door.at.x - door.out.x * 4, y: door.at.y - door.out.y * 4 })).toBe(true);
+      }
+      // The order area is mirror-symmetric.
+      for (const p of garden.ribbons[1].points.filter((_, i) => i % 5 === 0)) {
+        expect(garden.ribbons[-1].nearest({ x: 1280 - p.x, y: p.y }).d).toBeLessThan(1);
+      }
       expect(level.zones.some((z) => z.kind === 'freeze')).toBe(true);
       expect(level.zones.some((z) => z.kind === 'grill')).toBe(true);
       expect(level.blenders.length).toBeGreaterThanOrEqual(1);
+      if ([...level.zones, ...level.blenders].some((x) => x.track)) moving++;
       for (const o of level.obstacles) {
         profiles.add(o.shape!);
         angles.add(Math.abs(o.angle!));
@@ -564,16 +645,27 @@ describe('random levels', () => {
           expect(insideConvex(level.shape, { x: o.x + p.x, y: o.y + p.y }, 23.99)).toBe(true);
         }
       }
+      // Everything a station can sweep along its track, plus the obstacles.
+      const sweep = (r: { x: number; y: number; w: number; h: number }, t?: { dx: number; dy: number }) => {
+        const mx = Math.abs(t?.dx ?? 0);
+        const my = Math.abs(t?.dy ?? 0);
+        return { x: r.x - mx, y: r.y - my, w: r.w + 2 * mx, h: r.h + 2 * my, dx: t?.dx ?? 0 };
+      };
       const boxes = [
-        ...level.zones.map((z) => z.rect),
-        ...level.obstacles.map(obstacleBounds),
-        ...level.blenders.map((b) => ({ x: b.x - level.blenderRadius, y: b.y - level.blenderRadius, w: level.blenderRadius * 2, h: level.blenderRadius * 2 })),
+        ...level.zones.map((z) => sweep(z.rect, z.track)),
+        ...level.obstacles.map((o) => ({ ...obstacleBounds(o), dx: 0 })),
+        ...level.blenders.map((b) => sweep({ x: b.x - level.blenderRadius, y: b.y - level.blenderRadius, w: level.blenderRadius * 2, h: level.blenderRadius * 2 }, b.track)),
       ];
+      const ribbon = [...garden.ribbons[1].points, ...garden.ribbons[-1].points];
       for (const b of boxes) {
-        expect(b.y).toBeGreaterThan(r.y + r.h); // nothing in the garden
-        // Mirror symmetry: every box has a twin reflected across the center line.
+        // Nothing on the garden, and nothing inside the walls' 24 px margin.
+        expect(Math.min(...ribbon.map((p) => rectDistance(b, p)))).toBeGreaterThan(garden.reach);
+        for (const c of [{ x: b.x, y: b.y }, { x: b.x + b.w, y: b.y }, { x: b.x, y: b.y + b.h }, { x: b.x + b.w, y: b.y + b.h }]) {
+          expect(insideConvex(level.shape, c, 23.99)).toBe(true);
+        }
+        // Mirror symmetry: every box has a twin reflected across the center line, moving mirrored.
         const mx = 2 * 640 - b.x - b.w;
-        expect(boxes.some((o) => Math.abs(o.x - mx) < 0.01 && Math.abs(o.y - b.y) < 0.01 && o.w === b.w)).toBe(true);
+        expect(boxes.some((o) => Math.abs(o.x - mx) < 0.01 && Math.abs(o.y - b.y) < 0.01 && o.w === b.w && o.dx === -b.dx)).toBe(true);
       }
       for (let i = 0; i < boxes.length; i++)
         for (let j = i + 1; j < boxes.length; j++) {
@@ -582,11 +674,37 @@ describe('random levels', () => {
           expect(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y).toBe(true);
         }
     }
-    expect(kinds.size).toBeGreaterThanOrEqual(4);
+    expect(kinds.size).toBeGreaterThanOrEqual(9);
+    expect([...gardens].sort()).toEqual([...GARDEN_NAMES].sort());
+    expect(moving).toBeGreaterThan(seeds.length * 0.15);
+    expect(moving).toBeLessThan(seeds.length * 0.6);
     expect(profiles.size).toBe(4);
     expect(angles.size).toBeGreaterThan(4);
   });
 
+  it('a sliding grill cooks a resting dish it passes over, and the aim preview follows a sliding blender', () => {
+    const base = classicLevel();
+    const track = { dx: 120, dy: 0, period: 4, phase: 0 };
+    const level: Level = {
+      ...base,
+      zones: base.zones.map((z) => (z.kind === 'grill' ? { ...z, track } : z)),
+      blenders: [{ ...base.blenders[0], track: { dx: 0, dy: -80, period: 4, phase: 0 } }],
+    };
+    const game = new Game(0, 'play', level);
+    (game.customers as unknown as { spawnTimer: number }).spawnTimer = 1e9;
+    const grill = ZONES.grill;
+    const item = makeItem('potato', 'plain', 0);
+    game.items.add(item, { x: grill.x + grill.w + 60, y: grill.y + grill.h / 2 }, { x: 0, y: 0 });
+    run(game, 1);
+    expect(item.temp).toBe('grilled');
+    expect(pos(item).x).toBeCloseTo(grill.x + grill.w + 60);
+    // A quarter period in, the blender sits 80 px higher: the preview and the hook see it there.
+    const { center } = BLENDER;
+    expect(pointBlocked(game.world, { x: center.x, y: center.y - 80 })).toBe(true);
+    expect(pointBlocked(game.world, center)).toBe(false);
+    const [, hit] = tracePath(game.world, { x: center.x - 200, y: center.y - 80 }, { x: 1, y: 0 }, 10, 0);
+    expect(hit.x).toBeCloseTo(center.x - BLENDER.radius - ITEM.radius, 0);
+  });
   it('the hook and aim preview follow a moved, tilted obstacle instead of its bounding box', () => {
     const obstacle = { kind: 'heavy' as const, x: 400, y: 400, w: 96, h: 20, angle: Math.PI / 4 };
     const game = new Game(0, 'play', { ...classicLevel(), obstacles: [obstacle], zones: [], blenders: [] });

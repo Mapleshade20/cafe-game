@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
-import { QUEUE } from '../sim/config';
+import { FIELD } from '../sim/config';
 import type { Customer } from '../sim/customers';
+import { edgePlanes } from '../sim/level';
 import type { Game } from '../sim/game';
 import { ingredientsOf, isRawBase, type Base } from '../sim/recipes';
 import { ANIMAL_FEET, ANIMAL_SHEETS } from './chars';
@@ -88,10 +89,28 @@ function recipeIcons(scene: Phaser.Scene, base: Base, temp: string, x: number, y
 
 export class CustomerViews {
   private map = new Map<Customer, CustomerSprite>();
+  private planes: ReturnType<typeof edgePlanes> | null = null;
   private lines: Phaser.GameObjects.Graphics;
 
   constructor(private scene: Phaser.Scene) {
     this.lines = scene.add.graphics().setDepth(DEPTH.customers - 1);
+  }
+
+  /** Nudge a bubble's top-left so the whole bubble stays inside the walls and below the HUD. */
+  private fitBubble(game: Game, x: number, y: number): { x: number; y: number } {
+    this.planes ??= edgePlanes(game.world.level.shape);
+    const p = { x, y: Math.max(FIELD.y + 4, y) };
+    for (let pass = 0; pass < 2; pass++) {
+      for (const { n, c } of this.planes) {
+        const corners = [[0, 0], [BUBBLE.w, 0], [0, BUBBLE.h], [BUBBLE.w, BUBBLE.h]];
+        const depth = Math.min(...corners.map(([dx, dy]) => n.x * (p.x + dx) + n.y * (p.y + dy) - c)) - 4;
+        if (depth < 0) {
+          p.x -= n.x * depth;
+          p.y -= n.y * depth;
+        }
+      }
+    }
+    return p;
   }
 
   sprite(c: Customer): CustomerSprite | undefined {
@@ -108,6 +127,7 @@ export class CustomerViews {
     const g = this.lines.clear();
     // Dishes some animal in line is waiting for (on the field or in a hand): their bubbles glow.
     const available = [...game.items.list, ...game.players.map((p) => p.hand).filter((h) => h !== null)];
+    const burrows = game.world.garden.doors.filter((d) => d.kind === 'burrow').map((d) => d.at);
 
     for (const c of game.customers.list) {
       let s = this.map.get(c);
@@ -127,7 +147,12 @@ export class CustomerViews {
       s.hop = moving ? Math.abs(Math.sin(time * speed + c.id)) : Math.max(0, s.hop - dt * 6);
       const hopPx = snap(s.hop * (c.state === 'queue' ? 4 : 8));
       s.root.setPosition(snap(pos.x), snap(pos.y));
-      s.animal.setY(ANIMAL_FEET - hopPx);
+      // Popping out of / dropping into a burrow: shrink toward the hole.
+      // Two pixel-exact steps (full size, then half size) keep the sprite crisp.
+      const sink = Math.min(1, ...burrows.map((b) => Math.hypot(pos.x - b.x, pos.y - b.y) / 48));
+      s.animal.setScale(sink > 0.66 ? ART : ART / 2).setVisible(sink > 0.25);
+      s.shadow.setVisible(sink > 0.5);
+      s.animal.setY(ANIMAL_FEET - hopPx * sink);
       if (Math.abs(dx) > 0.01) s.animal.setFlipX(sheet.facesRight ? dx < 0 : dx > 0);
       s.shadow.setScale(ART * (1 - s.hop * 0.15), ART);
       s.root.setDepth(DEPTH.customers + pos.y / 1000);
@@ -136,13 +161,13 @@ export class CustomerViews {
       if (c.state === 'leaving') {
         s.bubble.setVisible(false);
         // Reuse the "!" slot for a mood emote that floats over the head on the way out.
-        s.bang.setTexture(c.mood === 'angry' ? 'emote-angry' : 'emote-heart').setVisible(true).setScale(ART).setY(HEAD - hopPx - (c.carrying ? 34 : 0));
+        s.bang.setTexture(c.mood === 'angry' ? 'emote-angry' : 'emote-heart').setVisible(sink > 0.66).setScale(ART).setY(HEAD - hopPx - (c.carrying ? 34 : 0));
         if (c.mood === 'angry') {
           s.animal.setTint(Math.floor(time * 10) % 2 ? 0xff8080 : 0xffffff);
           s.animal.setX(Math.floor(time * 30) % 2 ? ART : -ART);
         } else {
           s.animal.clearTint();
-          if (c.carrying) {
+          if (c.carrying && sink > 0.25) {
             items.place(c.carrying, pos.x, pos.y + HEAD - 18 - hopPx, DEPTH.customers + 1);
           }
         }
@@ -167,13 +192,15 @@ export class CustomerViews {
 
       s.bang.setVisible(false);
       s.animal.clearTint().setX(0);
-      s.bubble.setVisible(true);
+      // Still under the wall at a gate, or deep in a burrow: no bubble yet.
+      this.planes ??= edgePlanes(game.world.level.shape);
+      const indoors = this.planes.every(({ n, c }) => n.x * pos.x + n.y * pos.y >= c + 8);
+      s.bubble.setVisible(indoors && sink > 0.6);
       const frac = game.customers.patienceFraction(c);
-      const bx = Phaser.Math.Clamp(pos.x - BUBBLE.w / 2, QUEUE.rect.x + 4, QUEUE.rect.x + QUEUE.rect.w - BUBBLE.w - 4);
-      const by = pos.y + HEAD - BUBBLE.h - BUBBLE.tail + 4;
+      const b = this.fitBubble(game, pos.x - BUBBLE.w / 2, pos.y + HEAD - BUBBLE.h - BUBBLE.tail + 4);
       // Impatient animals' bubbles tremble.
       const tremble = frac < 0.25 ? (Math.floor(time * 20) % 2 ? ART : 0) : 0;
-      s.bubble.setPosition(snap(bx + tremble), snap(Math.max(QUEUE.rect.y + 4, by)));
+      s.bubble.setPosition(snap(b.x + tremble), snap(b.y));
 
       const wanted = available.some((i) => i.base === c.dish.base && i.temp === c.dish.temp);
       s.bubbleGlow.setVisible(wanted).setAlpha(0.6 + 0.4 * Math.sin(time * 8));

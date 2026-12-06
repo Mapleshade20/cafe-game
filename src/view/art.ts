@@ -1,6 +1,9 @@
 import Phaser from 'phaser';
-import { CANVAS, FIELD, QUEUE } from '../sim/config';
+import { CANVAS, FIELD } from '../sim/config';
+import type { Door, Garden } from '../sim/garden';
 import { edgePlanes, obstacleBounds, obstacleHull, type Level, type Obstacle, type ObstacleKind, type ZoneKind } from '../sim/level';
+import type { Vec } from '../sim/world';
+import { ANIMAL_FEET } from './chars';
 import { ART, makeTexture, Painter } from './pixel';
 
 // Procedural pixel textures for everything that is specific to this game (stations, plates,
@@ -52,7 +55,6 @@ const A = (v: number) => Math.round(v / 2);
 
 export function buildTextures(scene: Phaser.Scene): void {
   buildFloor(scene);
-  buildOrderStrip(scene);
   buildBlender(scene);
   buildPlates(scene);
   buildParticles(scene);
@@ -101,53 +103,133 @@ function buildFloor(scene: Phaser.Scene): void {
   });
 }
 
-function buildOrderStrip(scene: Phaser.Scene): void {
-  const w = A(QUEUE.rect.w);
-  const h = A(QUEUE.rect.h);
-  makeTexture(scene, 'strip', w, h, (p) => {
-    p.rect(0, 0, w, h, PAL.grass);
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const r = hash(x, y, 5);
-        if (r < 0.06) p.px(x, y, PAL.grassDark);
-        else if (r < 0.1) p.px(x, y, PAL.grassLight);
+/** Grass palettes for the garden: everyday green, and golden autumn for the rush-hour finale. */
+export const GARDEN_PALETTES = {
+  day: {
+    grass: PAL.grass, grassDark: PAL.grassDark, grassLight: PAL.grassLight,
+    dirt: PAL.dirt, dirtDark: PAL.dirtDark, dirtLight: PAL.dirtLight,
+    flowers: ['#ff6b8a', '#ffe066', '#ffffff', '#b48cff'],
+  },
+  rush: {
+    grass: '#d9902e', grassDark: '#b0621f', grassLight: '#f4c04e',
+    dirt: '#b9824a', dirtDark: '#8e5a2e', dirtLight: '#d8a868',
+    flowers: ['#e0483c', '#ffd04a', '#ff8a3a', '#9c2f2a'],
+  },
+};
+export type GardenPalette = (typeof GARDEN_PALETTES)['day'];
+
+/** Min distance (screen px) from every art pixel's center to a set of polylines, within `reach`. */
+function distanceField(paths: Vec[][], reach: number, w: number, h: number): Float32Array {
+  const field = new Float32Array(w * h).fill(Infinity);
+  for (const pts of paths) {
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len2 = dx * dx + dy * dy || 1;
+      const x0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - reach) / 2));
+      const x1 = Math.min(w - 1, Math.ceil((Math.max(a.x, b.x) + reach) / 2));
+      const y0 = Math.max(0, Math.floor((Math.min(a.y, b.y) - reach) / 2));
+      const y1 = Math.min(h - 1, Math.ceil((Math.max(a.y, b.y) + reach) / 2));
+      for (let ay = y0; ay <= y1; ay++) {
+        for (let ax = x0; ax <= x1; ax++) {
+          const px = ax * 2 + 1;
+          const py = ay * 2 + 1;
+          const t = Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / len2));
+          const d = Math.hypot(a.x + dx * t - px, a.y + dy * t - py);
+          const k = ay * w + ax;
+          if (d < field[k]) field[k] = d;
+        }
       }
     }
-    // Grass tufts.
-    for (let i = 0; i < w / 6; i++) {
+  }
+  return field;
+}
+
+/**
+ * The garden (the customers' order area) as one full-canvas texture: grass exactly where a dish
+ * counts as delivered, dirt paths under the animals' feet, flowers and a stone kerb along the edge,
+ * and holes for the burrows.
+ */
+export function buildGardenTexture(scene: Phaser.Scene, garden: Garden, key: string, pal: GardenPalette): void {
+  const w = CANVAS.w / 2;
+  const h = CANVAS.h / 2;
+  const { reach } = garden;
+  const ribbons = garden.ribbons[1] === garden.ribbons[-1] ? [garden.ribbons[1]] : [garden.ribbons[1], garden.ribbons[-1]];
+  const ribbon = distanceField(ribbons.map((r) => r.points), reach, w, h);
+  // Feet are drawn ANIMAL_FEET below the body centers the lanes describe.
+  const feet = distanceField([1, -1].map((d) => garden.lanes[d as 1 | -1].points.map((p) => ({ x: p.x, y: p.y + ANIMAL_FEET }))), 12, w, h);
+  const rgb = (hex: string) => [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+  const C = {
+    grass: rgb(pal.grass), dark: rgb(pal.grassDark), light: rgb(pal.grassLight),
+    dirt: rgb(pal.dirt), dirtDark: rgb(pal.dirtDark), dirtLight: rgb(pal.dirtLight),
+    kerb: rgb('#9a9488'), kerbLight: rgb('#c4beb2'), kerbDark: rgb('#6e695f'),
+    flowers: pal.flowers.map(rgb), gold: rgb(PAL.gold),
+  };
+  makeTexture(scene, key, w, h, (p) => {
+    const img = p.ctx.createImageData(w, h);
+    const put = (x: number, y: number, c: number[]) => {
+      if (x < 0 || y < 0 || x >= w || y >= h || ribbon[y * w + x] > reach - 4) return;
+      const i = (y * w + x) * 4;
+      img.data.set(c, i);
+      img.data[i + 3] = 255;
+    };
+    for (let ay = 0; ay < h; ay++) {
+      for (let ax = 0; ax < w; ax++) {
+        const d = ribbon[ay * w + ax];
+        if (d > reach) continue;
+        let c: number[];
+        if (d > reach - 4) {
+          // Stone kerb where the garden meets the kitchen floor.
+          const edge = (ax + ay) % 6 === 0;
+          c = d > reach - 1.5 ? C.kerbDark : edge ? C.kerbDark : d < reach - 3 ? C.kerbLight : C.kerb;
+        } else {
+          const f = feet[ay * w + ax];
+          const wob = hash(ax >> 2, ay >> 2, 21) * 2;
+          if (f < 8 + wob) {
+            c = f > 6.5 + wob ? C.dirtDark : f < 2 && hash(ax, ay, 31) < 0.3 ? C.dirtLight : C.dirt;
+            const r = hash(ax, ay, 32);
+            if (r < 0.05) c = C.dirtDark;
+            else if (r < 0.1) c = C.dirtLight;
+          } else {
+            const r = hash(ax, ay, 5);
+            c = r < 0.06 ? C.dark : r < 0.1 ? C.light : C.grass;
+          }
+        }
+        const i = (ay * w + ax) * 4;
+        img.data.set(c, i);
+        img.data[i + 3] = 255;
+      }
+    }
+    // Grass tufts and flowers, scattered on grass only.
+    for (let i = 0; i < 1400; i++) {
       const x = Math.floor(hash(i, 9) * w);
       const y = Math.floor(hash(i, 10) * h);
-      p.px(x, y, PAL.grassLight).px(x - 1, y + 1, PAL.grassLight).px(x + 1, y + 1, PAL.grassLight);
+      const d = ribbon[y * w + x];
+      if (d > reach - 7 || feet[y * w + x] < 12) continue;
+      if (i % 4 === 0 && d > reach - 22) {
+        const c = C.flowers[i % C.flowers.length];
+        put(x, y - 1, c); put(x - 1, y, c); put(x + 1, y, c); put(x, y + 1, c); put(x, y, C.gold);
+      } else {
+        put(x, y, C.light); put(x - 1, y + 1, C.light); put(x + 1, y + 1, C.light);
+      }
     }
-    // Dirt path under both walking lanes (feet are ~24 px below the body centers).
-    const top = A(QUEUE.laneY[-1] + 24 - QUEUE.rect.y) - 9;
-    const bottom = h - 4;
-    for (let x = 0; x < w; x++) {
-      const wobT = Math.floor(hash(x >> 2, 1, 21) * 2);
-      const wobB = Math.floor(hash(x >> 2, 2, 21) * 2);
-      p.rect(x, top + wobT, 1, bottom - top - wobT - wobB, PAL.dirt);
-      p.px(x, top + wobT, PAL.dirtDark);
-      p.px(x, bottom - wobB - 1, PAL.dirtLight);
+    // Burrows: a dark hole with a dirt mound, where the animals' feet go in.
+    for (const door of garden.doors) {
+      if (door.kind !== 'burrow') continue;
+      const cx = (door.at.x) / 2;
+      const cy = (door.at.y + ANIMAL_FEET) / 2;
+      for (let y = Math.floor(cy - 10); y <= cy + 10; y++) {
+        for (let x = Math.floor(cx - 18); x <= cx + 18; x++) {
+          const e = ((x + 0.5 - cx) / 16) ** 2 + ((y + 0.5 - cy) / 8) ** 2;
+          const rim = ((x + 0.5 - cx) / 19) ** 2 + ((y + 0.5 - cy) / 10.5) ** 2;
+          if (e <= 1) put(x, y, e < 0.45 ? [20, 12, 8] : y < cy ? [46, 30, 20] : [72, 48, 30]);
+          else if (rim <= 1) put(x, y, hash(x, y, 77) < 0.3 ? C.dirtDark : y < cy ? C.dirtLight : C.dirt);
+        }
+      }
     }
-    for (let i = 0; i < w / 3; i++) {
-      const x = Math.floor(hash(i, 30) * w);
-      const y = top + 2 + Math.floor(hash(i, 31) * (bottom - top - 4));
-      p.px(x, y, hash(i, 32) < 0.5 ? PAL.dirtDark : PAL.dirtLight);
-    }
-    // Flowers along the edges.
-    const flowerColors = ['#ff6b8a', '#ffe066', '#ffffff', '#b48cff'];
-    for (let i = 0; i < w / 14; i++) {
-      const x = Math.floor(hash(i, 40) * (w - 4)) + 2;
-      const y = hash(i, 41) < 0.5 ? 2 + Math.floor(hash(i, 42) * (top - 6)) : bottom + 3 + Math.floor(hash(i, 43) * Math.max(1, h - bottom - 7));
-      const c = flowerColors[i % flowerColors.length];
-      p.px(x, y - 1, c).px(x - 1, y, c).px(x + 1, y, c).px(x, y + 1, c).px(x, y, PAL.gold);
-    }
-    // Stone kerb where the garden meets the kitchen floor.
-    for (let x = 0; x < w; x += 6) {
-      p.rrect(x, h - 4, 6, 4, 1, '#9a9488');
-      p.rect(x + 1, h - 4, 4, 1, '#c4beb2');
-      p.rect(x, h - 1, 6, 1, '#6e695f');
-    }
+    p.ctx.putImageData(img, 0, 0);
   });
 }
 
@@ -268,7 +350,7 @@ function paintObstacle(p: Painter, kind: ObstacleKind, w: number, h: number): vo
  * Everything outside the level's convex outline: a dark stone surround with a wooden trim along
  * the walls. Drawn above the animals so they can walk in from under the side walls.
  */
-export function buildLevelWalls(scene: Phaser.Scene, level: Level, key: string): void {
+export function buildLevelWalls(scene: Phaser.Scene, level: Level, doors: Door[], key: string): void {
   const w = CANVAS.w / 2;
   const h = CANVAS.h / 2;
   const cx = level.shape.reduce((s, q) => s + q.x, 0) / level.shape.length;
@@ -280,7 +362,17 @@ export function buildLevelWalls(scene: Phaser.Scene, level: Level, key: string):
     if (n.x * (cx - a.x) + n.y * (cy - a.y) < 0) n = { x: -n.x, y: -n.y };
     return { n, c: n.x * a.x + n.y * a.y };
   });
+  // Gates: a dark doorway through the wall, `open` px either side of where the lane crosses it.
+  const open = 40;
+  const gates = doors
+    .filter((d) => d.kind === 'gate' && d.at.y > FIELD.y + 1)
+    .map((d) => {
+      const wall = planes.reduce((best, q) => (Math.abs(q.n.x * d.at.x + q.n.y * d.at.y - q.c) < Math.abs(best.n.x * d.at.x + best.n.y * d.at.y - best.c) ? q : best));
+      return { at: d.at, t: { x: -wall.n.y, y: wall.n.x } };
+    });
   const rgb = (hex: string) => [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+  const tunnel = rgb('#1a120e');
+  const tunnelMid = rgb('#2a1d16');
   const stoneA = rgb('#4a3f3a');
   const stoneB = rgb('#3e3430');
   const mortar = rgb('#2c2421');
@@ -297,7 +389,13 @@ export function buildLevelWalls(scene: Phaser.Scene, level: Level, key: string):
         for (const { n, c } of planes) d = Math.max(d, c - (n.x * x + n.y * y));
         if (d <= 0 || y < FIELD.y) continue;
         let col: number[];
-        if (d <= 2) col = trimLight;
+        const along = d > 16 ? Infinity : gates.reduce((m, g) => Math.min(m, Math.abs((x - g.at.x) * g.t.x + (y - g.at.y) * g.t.y)), Infinity);
+        if (along <= open) {
+          // A dark gap in the trim; past it the animals walk on under the stones.
+          col = d <= 13 ? (d <= 3 ? tunnelMid : tunnel) : mortar;
+        } else if (along <= open + 6) {
+          col = d <= 2 ? trimLight : d <= 14 ? trim : trimDark; // wooden door posts
+        } else if (d <= 2) col = trimLight;
         else if (d <= 8) col = trim;
         else if (d <= 11) col = trimDark;
         else {

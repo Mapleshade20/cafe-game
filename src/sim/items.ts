@@ -17,6 +17,8 @@ export interface Item {
   body: Matter.Body | null;
   /** Game time when the item came to rest, null while moving or out of the world. */
   stoppedAt: number | null;
+  /** Blender that just spat this item out; it can't swallow it again until it rests or leaves the field. */
+  ejectedBy: number | null;
 }
 
 export function isRawPlain(item: Item): boolean {
@@ -30,7 +32,7 @@ export function mergeOwners(a: Owner, b: Owner): Owner {
 let nextId = 1;
 
 export function makeItem(base: Base, temp: Temp, owner: Owner): Item {
-  return { id: nextId++, base, temp, owner, body: null, stoppedAt: null };
+  return { id: nextId++, base, temp, owner, body: null, stoppedAt: null, ejectedBy: null };
 }
 
 /** Owns every item that is currently a rigid body, plus the rest/despawn rules. */
@@ -63,6 +65,7 @@ export class ItemField {
     this.byBody.delete(item.body.id);
     item.body = null;
     item.stoppedAt = null;
+    item.ejectedBy = null;
     const i = this.list.indexOf(item);
     if (i >= 0) this.list.splice(i, 1);
   }

@@ -1,6 +1,7 @@
 import Matter from 'matter-js';
-import { BLENDER, ITEM, PHYSICS, QUEUE, STAFF, type Rect } from './config';
-import { OBSTACLE, classicLevel, edgePlanes, obstacleHull, type Level, type ObstacleKind, type ZoneKind } from './level';
+import { BLENDER, ITEM, PHYSICS, STAFF, type Rect } from './config';
+import { Garden } from './garden';
+import { OBSTACLE, classicLevel, edgePlanes, obstacleHull, trackOffset, type Level, type ObstacleKind, type ZoneKind } from './level';
 
 const { Bodies, Body, Composite, Engine } = Matter;
 
@@ -8,7 +9,7 @@ export const CATEGORY = {
   item: 0x0001,
   wall: 0x0002, // outer walls + blender body: stop items and foam
   foam: 0x0004,
-  foamOnlyWall: 0x0008, // invisible walls around staff slots and the queue strip (foam only)
+  foamOnlyWall: 0x0008, // invisible walls around staff slots and the garden ribbons (foam only)
   sensor: 0x0010,
 };
 
@@ -33,10 +34,14 @@ export interface World {
   engine: Matter.Engine;
   level: Level;
   planes: ReturnType<typeof edgePlanes>;
+  garden: Garden;
   obstacles: ObstacleBody[];
   /** Live obstacle bodies (what the hook and aim preview test against). */
   foams: Matter.Body[];
-  zones: { kind: ZoneKind; body: Matter.Body }[];
+  /** `rect` is the live position: zones on a track slide around their level rect. */
+  zones: { kind: ZoneKind; body: Matter.Body; rect: Rect }[];
+  /** Live blender centers, same order as `level.blenders`. */
+  blenderCenters: Vec[];
   blenderBodies: Matter.Body[];
   blenderIntakes: Matter.Body[];
 }
@@ -86,7 +91,8 @@ export function createWorld(level: Level = classicLevel()): World {
     isStatic: true,
     collisionFilter: { category: CATEGORY.foamOnlyWall, mask: MASK.foamOnlyWall },
   };
-  const invisibleWalls = [QUEUE.rect, ...STAFF.slots.map((s) => s.rect)].map((r) => rectBody(r, foamOnlyOpts));
+  const garden = new Garden(level.garden);
+  const invisibleWalls = [...STAFF.slots.map((s) => rectBody(s.rect, foamOnlyOpts)), ...ribbonWalls(garden, foamOnlyOpts)];
 
   const obstacles: ObstacleBody[] = level.obstacles.map((o) => {
     const hull = obstacleHull(o);
@@ -105,7 +111,7 @@ export function createWorld(level: Level = classicLevel()): World {
     isSensor: true,
     collisionFilter: { category: CATEGORY.sensor, mask: MASK.sensor },
   };
-  const zones = level.zones.map((z) => ({ kind: z.kind, body: rectBody(z.rect, sensorOpts) }));
+  const zones = level.zones.map((z) => ({ kind: z.kind, body: rectBody(z.rect, sensorOpts), rect: { ...z.rect } }));
 
   const blenderBodies = level.blenders.map((c) => Bodies.circle(c.x, c.y, level.blenderRadius, wallOpts));
   const blenderIntakes = level.blenders.map((c) => Bodies.circle(c.x, c.y, level.blenderRadius + BLENDER.intakeMargin, sensorOpts));
@@ -123,14 +129,56 @@ export function createWorld(level: Level = classicLevel()): World {
     engine,
     level,
     planes,
+    garden,
     obstacles,
     foams: obstacles.map((o) => o.body),
     zones,
+    blenderCenters: level.blenders.map((c) => ({ x: c.x, y: c.y })),
     blenderBodies,
     blenderIntakes,
   };
   applyFoamTuning(world);
   return world;
+}
+
+/** Capsule chain over each ribbon so pushed obstacles can't slide into the order area. */
+function ribbonWalls(garden: Garden, options: Matter.IChamferableBodyDefinition): Matter.Body[] {
+  const ribbons = garden.ribbons[1] === garden.ribbons[-1] ? [garden.ribbons[1]] : [garden.ribbons[1], garden.ribbons[-1]];
+  const r = garden.reach;
+  const bodies: Matter.Body[] = [];
+  for (const path of ribbons) {
+    const n = Math.max(1, Math.ceil(path.length / 40));
+    let a = path.at(0);
+    bodies.push(Bodies.circle(a.x, a.y, r, options));
+    for (let i = 1; i <= n; i++) {
+      const b = path.at((path.length * i) / n);
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      bodies.push(Bodies.rectangle((a.x + b.x) / 2, (a.y + b.y) / 2, len, r * 2, { ...options, angle: Math.atan2(b.y - a.y, b.x - a.x) }));
+      bodies.push(Bodies.circle(b.x, b.y, r, options));
+      a = b;
+    }
+  }
+  return bodies;
+}
+
+/** Slides stations that have a track to where they are at sim time `t`. */
+export function moveStations(world: World, t: number): void {
+  const { level } = world;
+  level.zones.forEach((z, i) => {
+    if (!z.track) return;
+    const o = trackOffset(z.track, t);
+    const live = world.zones[i];
+    live.rect = { ...z.rect, x: z.rect.x + o.x, y: z.rect.y + o.y };
+    Body.setPosition(live.body, { x: live.rect.x + live.rect.w / 2, y: live.rect.y + live.rect.h / 2 });
+  });
+  level.blenders.forEach((c, i) => {
+    if (!c.track) return;
+    const o = trackOffset(c.track, t);
+    const p = { x: c.x + o.x, y: c.y + o.y };
+    world.blenderCenters[i] = p;
+    Body.setPosition(world.blenderBodies[i], p);
+    Body.setPosition(world.blenderIntakes[i], p);
+  });
 }
 
 export interface Vec {
@@ -201,7 +249,7 @@ function castRay(world: World, o: Vec, d: Vec, radius: number): RayHit {
     const hit = rayObstacle(o, d, obstacle, radius, best.t);
     if (hit && hit.t < best.t) best = hit;
   }
-  for (const c of world.level.blenders) {
+  for (const c of world.blenderCenters) {
     const hit = rayEnterCircle(o, d, c, world.level.blenderRadius + radius);
     if (hit && hit.t < best.t) best = hit;
   }
@@ -237,6 +285,6 @@ export function tracePath(world: World, from: Vec, dir: Vec, speed: number, boun
 /** True if a point is inside something that stops the hook (walls, foam, blender). */
 export function pointBlocked(world: World, p: Vec): boolean {
   if (world.planes.some(({ n, c }) => n.x * p.x + n.y * p.y < c)) return true;
-  if (world.level.blenders.some((c) => Math.hypot(p.x - c.x, p.y - c.y) < world.level.blenderRadius)) return true;
+  if (world.blenderCenters.some((c) => Math.hypot(p.x - c.x, p.y - c.y) < world.level.blenderRadius)) return true;
   return world.foams.some((b) => Matter.Bounds.contains(b.bounds, p) && Matter.Vertices.contains(b.vertices, p));
 }

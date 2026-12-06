@@ -163,7 +163,7 @@ export class PlayScene extends Phaser.Scene {
     const alpha = this.hitStop > 0 ? 1 : this.acc / STEP;
 
     this.items.beginFrame();
-    this.stage.update(dt, time, (id, x, y) => lerp(this.prevFoams.get(id), x, y, alpha));
+    this.stage.update(dt, time, Math.max(0, g.now - (1 - alpha) * STEP), (id, x, y) => lerp(this.prevFoams.get(id), x, y, alpha));
 
     // Field items.
     const queued = g.customers.list.filter((c) => c.state === 'queue');
@@ -183,7 +183,7 @@ export class PlayScene extends Phaser.Scene {
 
     // Blender contents orbit inside the jar.
     g.blenders.forEach((blender, b) => {
-      const c = g.world.level.blenders[b];
+      const c = this.stage.blenderCenters[b];
       blender.contents.forEach((item, i) => {
         const a = time * (blender.state === 'blending' ? 14 : 2) + i * Math.PI;
         this.items.place(item, c.x + Math.cos(a) * 8, c.y + Math.sin(a) * 8, DEPTH.blender + 2, 0.5);
@@ -242,6 +242,7 @@ export class PlayScene extends Phaser.Scene {
         break;
       case 'rushHour':
         a.say('Rush hour! Double tips!');
+        this.stage.setRush();
         break;
       case 'timeUp': {
         if (this.demoPilot) {
