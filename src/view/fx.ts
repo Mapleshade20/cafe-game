@@ -17,6 +17,7 @@ export class Fx {
   readonly sparkle: Emitter;
   readonly trail: Emitter;
   readonly juice: Emitter;
+  private headline: Phaser.GameObjects.Text;
 
   constructor(private scene: Phaser.Scene) {
     const add = (tex: string, cfg: Phaser.Types.GameObjects.Particles.ParticleEmitterConfig, depth = DEPTH.fx) =>
@@ -103,6 +104,17 @@ export class Fx {
       gravityY: 300,
       scale: { start: ART * 1.5, end: ART * 0.5 },
     });
+    this.headline = scene.add.text(640, 252, '', {
+      fontFamily: FONT.title, fontSize: '32px', backgroundColor: '#3b2524', padding: { x: 14, y: 6 },
+    }).setOrigin(0.5).setDepth(DEPTH.floats).setVisible(false);
+  }
+
+  /** One announcer slot: consecutive plays replace each other instead of piling up. */
+  callout(line: string, color: string): void {
+    const t = this.headline;
+    this.scene.tweens.killTweensOf(t);
+    t.setText(line).setColor(color).setVisible(true).setAlpha(1).setY(252);
+    this.scene.tweens.add({ targets: t, y: 240, alpha: 0, delay: 1000, duration: 220, onComplete: () => t.setVisible(false) });
   }
 
   burst(e: Emitter, at: Vec, count: number, tint?: number | number[]): void {

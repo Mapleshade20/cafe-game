@@ -110,10 +110,12 @@ export class Audio {
   private music: Phaser.Sound.BaseSound | null = null;
   private musicName: MusicName | null = null;
   muted = false;
+  demo = false;
 
   constructor(private sound: Phaser.Sound.BaseSoundManager) {}
 
   play(name: SfxName, opts: PlayOpts = {}): void {
+    if (this.demo && name !== 'ui-click') return;
     const now = performance.now();
     if (opts.minGapMs && now - (this.last.get(name) ?? -Infinity) < opts.minGapMs) return;
     this.last.set(name, now);
@@ -145,8 +147,23 @@ export class Audio {
     if (this.music && 'setRate' in this.music) (this.music as Phaser.Sound.WebAudioSound).setRate(rate);
   }
 
+  say(line: string): void {
+    const synth = window.speechSynthesis;
+    if (this.demo || this.muted || !synth || !window.SpeechSynthesisUtterance || synth.speaking || synth.pending) return;
+    const voice = new SpeechSynthesisUtterance(line);
+    voice.lang = 'en-US';
+    voice.rate = 1.22;
+    voice.volume = 0.65;
+    synth.speak(voice);
+  }
+
+  stopSpeech(): void {
+    window.speechSynthesis?.cancel();
+  }
+
   toggleMute(): void {
     this.muted = !this.muted;
     this.sound.mute = this.muted;
+    if (this.muted) this.stopSpeech();
   }
 }

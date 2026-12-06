@@ -1,7 +1,7 @@
 import Matter from 'matter-js';
 import { Blender } from './blender';
 import { BLENDER, CUSTOMER, ITEM, PHYSICS, ROUND, STAFF } from './config';
-import { computeTip, Customers, type Customer } from './customers';
+import { computeTip, Customers, isRushHour, type Customer } from './customers';
 import type { GameEvent, Surface } from './events';
 import { ItemField, type Item, type PlayerId } from './items';
 import { Player, type PlayerContext, type PlayerInput } from './players';
@@ -55,7 +55,7 @@ export class Game {
       onThrow: (p, item, power) =>
         this.emit({ type: 'throw', player: p.id, item, at: { ...item.body!.position }, power }),
       onHookFire: (p) => this.emit({ type: 'hookFire', player: p.id }),
-      onHookCatch: (p, item, at) => this.emit({ type: 'hookCatch', player: p.id, item, at }),
+      onHookCatch: (p, item, at) => this.emit({ type: 'hookCatch', player: p.id, item, stolen: item.owner === 1 - p.id, at }),
       onHookBlocked: (p, at) => this.emit({ type: 'hookBlocked', player: p.id, at }),
       onHookReturn: (p, caught) => this.emit({ type: 'hookReturn', player: p.id, caught }),
       onRestock: (p) => this.emit({ type: 'restock', player: p.id }),
@@ -69,6 +69,10 @@ export class Game {
 
   get timeLeft(): number {
     return Math.max(0, ROUND.seconds - this.elapsed);
+  }
+
+  get rushHour(): boolean {
+    return this.screen === 'play' && isRushHour(this.elapsed);
   }
 
   get winner(): PlayerId | null {
@@ -110,7 +114,9 @@ export class Game {
     if (this.screen !== 'play') return;
 
     this.now += dt;
+    const wasRush = this.rushHour;
     this.elapsed += dt;
+    if (!wasRush && this.rushHour) this.emit({ type: 'rushHour' });
 
     this.players.forEach((p, i) => p.update(dt, inputs[i], this.playerCtx));
 
@@ -209,7 +215,7 @@ export class Game {
 
   /** Called by the customer the moment it reaches the dish it walked over to. */
   private serve(item: Item, c: Customer): void {
-    const tip = computeTip(c.dish.stars, this.customers.patienceFraction(c), item.owner);
+    const tip = computeTip(c.dish.stars, this.customers.patienceFraction(c), item.owner, this.rushHour);
     const at = { ...item.body!.position };
     this.items.remove(item);
     tip.split.forEach((amount, id) => {

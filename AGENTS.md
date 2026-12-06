@@ -25,6 +25,7 @@ Design source: `动物园咖啡店投掷厨房GDD(MVP).html`. All in-game text i
 - **Animals walk both ways** (`Customer.dir`). Each direction has its own lane, entrance and line order (`QUEUE.*[dir]`).
 - **Animal positions are body centers.** The view draws the feet `ANIMAL_FEET` lower and the order bubble above the head, and the lanes in `QUEUE` are chosen so the bubble clears the HUD.
 - **Sides swap every round.** The results screen restarts `PlayScene` with `round + 1`. R during a round restarts on the same sides. Music and the global `Audio` wrapper survive scene restarts.
+- **The title is a live demo.** Entering `PlayScene` with `screen: 'title'` starts a disposable *playing* sim with two bots. Use the scene's demo pilot, not `sim.screen`, to identify the menu. Starting a match always creates a fresh sim.
 
 ## Workflow
 

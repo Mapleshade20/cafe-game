@@ -72,6 +72,17 @@ describe('tips and pacing', () => {
     expect(spawnIntervalAt(0)).toBe(8);
     expect(spawnIntervalAt(ROUND.seconds)).toBe(5);
   });
+
+  it('rush hour speeds up incoming customers without waiting for the next spawn', () => {
+    const activeAfter = (start: number) => {
+      const game = new Game(0, 'play');
+      game.elapsed = start;
+      run(game, 3.1);
+      return game.customers.active.length;
+    };
+    expect(activeAfter(80)).toBe(1);
+    expect(activeAfter(89.9)).toBe(2); // the first customer started the timer before rush hour
+  });
 });
 
 describe('charged throw', () => {
@@ -236,6 +247,7 @@ describe('hook', () => {
     run(game, 1);
     expect(p.hand).toBe(dish);
     expect(dish.owner).toBe(0);
+    expect(game.drainEvents().find(e => e.type === 'hookCatch')).toMatchObject({ player: 0, stolen: true });
     expect(p.hookLocked).toBe(true);
     run(game, 1.2);
     run(game, DT, [{ ...IDLE, hook: true }, IDLE]);
@@ -270,6 +282,14 @@ describe('hook', () => {
     expect(maxLen).toBeLessThan(p.anchor.y - FIELD.y + 10);
     expect(p.hook).toBeNull();
     expect(p.hand?.base).toBe('grass');
+  });
+
+  it.each([0, 'shared'] as const)('does not announce a steal for owner %s', owner => {
+    const game = quietGame();
+    const p = game.players[0];
+    game.items.add(makeItem('bananaMash', 'iced', owner), { x: p.anchor.x, y: p.anchor.y - 70 }, { x: 0, y: 0 });
+    run(game, 0.5, [{ ...IDLE, hook: true }, IDLE]);
+    expect(game.drainEvents().find(e => e.type === 'hookCatch')).toMatchObject({ stolen: false });
   });
 
   it('snatches an item that is still flying', () => {
@@ -340,6 +360,22 @@ describe('order area', () => {
     run(game, 2);
     expect(monkey.state).toBe('queue');
     expect(game.players.map((p) => p.money)).toEqual([0, 0]);
+  });
+
+  it('announces rush once and doubles the actual shared payout including the speedy bonus', () => {
+    const game = new Game(0, 'play');
+    const [animal] = lineUp(game, MONKEY_1);
+    animal.x = 640;
+    game.elapsed = ROUND.seconds - ROUND.rushSeconds - DT / 2;
+    expect(game.rushHour).toBe(false);
+    const dish = makeItem(animal.dish.base, animal.dish.temp, 'shared');
+    game.items.add(dish, { x: animal.x, y: animal.y }, { x: 0, y: 0 });
+    run(game, 1);
+    expect(game.rushHour).toBe(true);
+    const events = game.drainEvents();
+    expect(events.filter(e => e.type === 'rushHour')).toHaveLength(1);
+    expect(events.find(e => e.type === 'serve')).toMatchObject({ tip: { total: 15, split: [7.5, 7.5] } });
+    expect(game.players.map(p => p.money)).toEqual([7.5, 7.5]);
   });
 
   it('gives up and rejoins the line when the dish is knocked out of the area', () => {

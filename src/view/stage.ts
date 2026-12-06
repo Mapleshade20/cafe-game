@@ -181,7 +181,7 @@ export class Stage {
   }
 
   destroy(): void {
-    this.motor?.stop();
+    this.motor?.destroy();
   }
 }
 

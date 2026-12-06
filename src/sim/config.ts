@@ -16,6 +16,9 @@ export const FIELD: Rect = { x: 16, y: 56, w: 1248, h: 648 };
 export const ROUND = {
   seconds: 120,
   countdownSeconds: 3,
+  rushSeconds: 30,
+  rushTipMultiplier: 2,
+  rushSpawnRate: 2,
 };
 
 export const PHYSICS = {

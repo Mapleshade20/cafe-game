@@ -22,6 +22,7 @@ interface Side {
 export class Hud {
   private sides: Side[] = [];
   private clock: Phaser.GameObjects.Text;
+  private rush: Phaser.GameObjects.Container;
   private clockPunch = 0;
   private lastSecond = -1;
   /** Money still flying toward each side as coins; the counter catches up as they land. */
@@ -31,7 +32,7 @@ export class Hud {
     scene: Phaser.Scene,
     private game: Game,
     private onTick: (secondsLeft: number) => void,
-    solo = false,
+    mode: 'demo' | 'solo' | 'duo',
   ) {
     buildHudTextures(scene);
     artImage(scene, 0, 0, 'hud-board').setOrigin(0).setDepth(DEPTH.hud);
@@ -45,7 +46,7 @@ export class Hud {
       const portrait = scene.add.image(snap(x0), snap(28), CHAR.key(id), charFrame('down', 0)).setScale(ART * CHAR.scale).setDepth(DEPTH.hud + 2);
       const crown = artImage(scene, x0, 6, 'crown').setDepth(DEPTH.hud + 3).setVisible(false);
       scene.add
-        .text(snap(x0 + sx * 34), 18, solo ? (id === 0 ? 'YOU' : 'BOT') : `P${id + 1}`, { fontFamily: FONT.pixel, fontSize: '16px', color: css(color) })
+        .text(snap(x0 + sx * 34), 18, mode === 'solo' ? (id === 0 ? 'YOU' : 'BOT') : `${mode === 'demo' ? 'BOT ' : 'P'}${id + 1}`, { fontFamily: FONT.pixel, fontSize: '16px', color: css(color) })
         .setOrigin(left ? 0 : 1, 0.5)
         .setShadow(ART, ART, '#3b2a20', 0, false, true)
         .setDepth(DEPTH.hud + 1);
@@ -62,6 +63,12 @@ export class Hud {
       this.sides.push({ money, serves, crown, portrait, coin, shown: 0, punch: 0, hurt: 0 });
     }
 
+    const badge = (x: number, label: string) => scene.add.text(x, 28, label, {
+      fontFamily: FONT.title, fontSize: '32px', color: '#ffdf77', backgroundColor: '#722b28', padding: { x: 10, y: 4 },
+    }).setOrigin(0.5);
+    const rim = scene.add.rectangle(CANVAS.w / 2, CANVAS.h / 2, CANVAS.w - 4, CANVAS.h - 4).setStrokeStyle(4, 0xe04d37);
+    this.rush = scene.add.container(0, 0, [rim, badge(470, 'RUSH HOUR'), badge(808, `${ROUND.rushTipMultiplier}X TIPS!`)])
+      .setDepth(DEPTH.hud + 1).setVisible(false);
     artImage(scene, CANVAS.w / 2, 28, 'clock-panel').setDepth(DEPTH.hud + 1);
     this.clock = scene.add
       .text(CANVAS.w / 2, 28, '', { fontFamily: FONT.pixel, fontSize: '32px', color: '#fff4dc' })
@@ -109,12 +116,13 @@ export class Hud {
 
     const left = g.screen === 'title' || g.screen === 'countdown' ? ROUND.seconds : g.timeLeft;
     const secs = Math.ceil(left);
+    this.rush.setVisible(g.rushHour).setAlpha(0.88 + 0.12 * Math.cos(left * Math.PI * 2));
     const m = Math.floor(secs / 60);
     this.clock.setText(`${m}:${String(secs % 60).padStart(2, '0')}`);
     if (g.screen === 'play' && secs !== this.lastSecond) {
-      if (secs <= 10 && this.lastSecond !== -1) {
-        this.clockPunch = 1;
-        this.onTick(secs);
+      if (g.rushHour && this.lastSecond !== -1) {
+        this.clockPunch = secs <= 10 ? 1 : 0.55;
+        if (secs <= 10) this.onTick(secs);
       }
       this.lastSecond = secs;
     }

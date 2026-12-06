@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { onKey, readInputs } from '../input';
 import { Bot } from '../sim/ai';
 import { PHYSICS } from '../sim/config';
-import { generateLevel } from '../sim/level';
+import { generateLevel, mulberry32 } from '../sim/level';
 import type { Customer } from '../sim/customers';
 import type { GameEvent } from '../sim/events';
 import { Game, type Screen } from '../sim/game';
@@ -54,6 +54,7 @@ export class PlayScene extends Phaser.Scene {
   private lastCharge: (number | null)[] = [null, null];
   private unsubscribe: (() => void) | null = null;
   private bot: Bot | null = null;
+  private demoPilot: Bot | null = null;
   private seed = 0;
   /** Pause freezes the simulation; overlays and music keep running. */
   paused = false;
@@ -64,34 +65,42 @@ export class PlayScene extends Phaser.Scene {
 
   init(data: { round?: number; screen?: Screen; seed?: number }): void {
     // A fresh random level every round; a mid-round restart (R) passes the same seed back.
-    this.seed = data.seed ?? Math.floor(Math.random() * 2 ** 31);
-    this.sim = new Game(data.round ?? 0, data.screen ?? 'title', generateLevel(this.seed));
-    this.bot = settings.mode === '1p' ? new Bot(this.sim, 1, settings.difficulty) : null;
+    const screen = data.screen ?? 'title';
+    const demo = screen === 'title';
+    this.seed = data.seed ?? (demo ? 32 : Math.floor(Math.random() * 2 ** 31));
+    this.sim = new Game(data.round ?? 0, demo ? 'play' : screen, generateLevel(this.seed), demo ? mulberry32(32) : Math.random);
+    this.demoPilot = demo ? new Bot(this.sim, 0, 'normal', mulberry32(1)) : null;
+    this.bot = demo ? new Bot(this.sim, 1, 'hard', mulberry32(2)) : settings.mode === '1p' ? new Bot(this.sim, 1, settings.difficulty) : null;
     this.paused = false;
     this.acc = 0;
     this.hitStop = 0;
     this.prevItems.clear();
     this.prevFoams.clear();
     this.prevCustomers.clear();
+    this.prevAim = [];
+    this.prevHook = [];
     this.lastCharge = [null, null];
   }
 
   create(): void {
     audio ??= new Audio(this.sound);
+    audio.demo = !!this.demoPilot;
+    audio.setMusicRate(1);
     this.cameras.main.setBackgroundColor(COLORS.backdrop);
     this.fx = new Fx(this);
     this.items = new ItemSprites(this);
-    this.stage = new Stage(this, this.sim, audio.loop('blender-run', 0.25));
+    this.stage = new Stage(this, this.sim, audio.loop('blender-run', this.demoPilot ? 0 : 0.25));
     this.playerViews = this.sim.players.map((p) => new PlayerView(this, p));
     this.customers = new CustomerViews(this);
-    this.hud = new Hud(this, this.sim, (s) => audio!.play('countdown-beep', { volume: 0.25, rate: s <= 3 ? 1.5 : 1.2 }), this.bot !== null);
-    this.overlays = new Overlays(this, this.sim, this.bot !== null);
+    this.hud = new Hud(this, this.sim, (s) => audio!.play('countdown-beep', { volume: 0.25, rate: s <= 3 ? 1.5 : 1.2 }), this.demoPilot ? 'demo' : this.bot ? 'solo' : 'duo');
+    this.overlays = new Overlays(this, this.sim, this.bot !== null, () => this.onKey('Enter'));
 
-    if (this.sim.screen === 'title') audio.playMusic(BGM, 0.3);
+    if (this.demoPilot) audio.playMusic(BGM, 0.3);
 
     this.unsubscribe = onKey((code) => this.onKey(code));
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.unsubscribe?.();
+      audio?.stopSpeech();
       this.stage.destroy();
     });
   }
@@ -99,7 +108,7 @@ export class PlayScene extends Phaser.Scene {
   private onKey(code: string): void {
     const g = this.sim;
     if (code === 'KeyM') audio?.toggleMute();
-    if (g.screen === 'title') {
+    if (this.demoPilot) {
       const action = this.overlays.menuKey(code);
       if (action) audio?.play('ui-click', { rate: action === 'start' ? 0.8 : 1.2 });
       // The bot (or not) is chosen on the home screen, so start a fresh scene with that mode.
@@ -126,6 +135,7 @@ export class PlayScene extends Phaser.Scene {
 
   private inputs(): ReturnType<typeof readInputs> {
     const [a, b] = readInputs();
+    if (this.demoPilot) return [this.demoPilot.input(STEP), this.bot!.input(STEP)];
     if (!this.bot) return [a, b];
     // Solo: either key set drives P1, the bot drives P2.
     const p1 = { turn: Math.sign(a.turn + b.turn), throwHeld: a.throwHeld || b.throwHeld, hook: a.hook || b.hook, cycle: a.cycle || b.cycle };
@@ -195,9 +205,9 @@ export class PlayScene extends Phaser.Scene {
     this.customers.update(dt, time, g, this.items, (c) => lerp(this.prevCustomers.get(c), c.x, c.y, alpha));
     this.items.endFrame(dt, time);
     this.hud.update(dt, time);
-    this.overlays.update(time);
+    this.overlays.update(!!this.demoPilot);
 
-    if (g.screen === 'play') audio?.setMusicRate(g.timeLeft <= 15 ? 1.12 : 1);
+    if (!this.demoPilot && g.screen === 'play') audio?.setMusicRate(g.rushHour ? 1.12 : 1);
   }
 
   /** Remember pre-tick positions so rendering can interpolate between fixed steps. */
@@ -230,7 +240,15 @@ export class PlayScene extends Phaser.Scene {
         fx.flash(0xfff4dc, 0.25);
         a.playMusic(BGM, 0.32);
         break;
+      case 'rushHour':
+        a.say('Rush hour! Double tips!');
+        break;
       case 'timeUp': {
+        if (this.demoPilot) {
+          this.scene.restart({ screen: 'title' });
+          break;
+        }
+        a.setMusicRate(1);
         a.play('time-up', { volume: 0.7 });
         a.play('voice-time-over', { volume: 0.8 });
         const w = this.sim.winner;
@@ -261,7 +279,7 @@ export class PlayScene extends Phaser.Scene {
         break;
       }
       case 'cycle': {
-        a.play('ui-click', { volume: 0.4, jitter: 0.05 });
+        if (!this.demoPilot) a.play('ui-click', { volume: 0.4, jitter: 0.05 });
         this.playerViews[e.player].onCycle();
         const hand = this.sim.players[e.player].hand;
         if (hand) this.items.get(hand).pop = 1;
@@ -312,7 +330,9 @@ export class PlayScene extends Phaser.Scene {
         this.stage.kickBlender(e.blender, 1);
         if (e.blended) {
           fx.burst(fx.sparkle, e.at, 8);
-          fx.float(e.at.x, e.at.y - 30, BASE_INFO[e.item.base].name, e.item.base === 'goop' ? 0x9c8b6a : 0xfff4dc);
+          if (e.item.base === 'goop') fx.callout('KITCHEN WAR CRIME!', '#ffe684');
+          else if (e.item.owner === 'shared') fx.callout('UNEXPECTED TEAMWORK?!', '#ffdaec');
+          else fx.float(e.at.x, e.at.y - 30, BASE_INFO[e.item.base].name, 0xfff4dc);
         }
         break;
       }
@@ -320,6 +340,7 @@ export class PlayScene extends Phaser.Scene {
         a.play('despawn', { volume: 0.7, rate: 0.6 });
         a.play('bounce-wall', { volume: 0.6, rate: 0.7 });
         this.stage.shatter(e.bodyId);
+        fx.callout('WALL? WHAT WALL?', '#ffd097');
         fx.burst(fx.juice, e.at, 22, [0xd9774a, 0xa8502a, 0xf29a6a]);
         fx.burst(fx.dust, e.at, 10);
         fx.shake(4, 120);
@@ -333,6 +354,12 @@ export class PlayScene extends Phaser.Scene {
         break;
       case 'hookCatch': {
         a.play('hook-catch', { volume: 0.6 });
+        if (e.stolen) {
+          this.hitStop = Math.max(this.hitStop, 0.03);
+          fx.shake(4, 90);
+          fx.callout('YOINK! STOLEN!', '#ffdf77');
+          a.say('Yoink!');
+        }
         fx.burst(fx.sparkle, e.at, 5);
         const s = this.items.peek(e.item);
         if (s) s.pop = 1;

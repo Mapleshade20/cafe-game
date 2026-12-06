@@ -12,6 +12,7 @@ export type Surface = 'wall' | 'foam' | 'blender' | 'item';
 export type GameEvent =
   | { type: 'countdown'; n: number }
   | { type: 'go' }
+  | { type: 'rushHour' }
   | { type: 'timeUp' }
   | { type: 'throw'; player: PlayerId; item: Item; at: Vec; power: number }
   | { type: 'restock'; player: PlayerId }
@@ -23,7 +24,7 @@ export type GameEvent =
   | { type: 'eject'; item: Item; at: Vec; blended: boolean; blender: number }
   | { type: 'despawn'; item: Item; at: Vec }
   | { type: 'hookFire'; player: PlayerId }
-  | { type: 'hookCatch'; player: PlayerId; item: Item; at: Vec }
+  | { type: 'hookCatch'; player: PlayerId; item: Item; stolen: boolean; at: Vec }
   | { type: 'hookBlocked'; player: PlayerId; at: Vec }
   | { type: 'hookReturn'; player: PlayerId; caught: boolean }
   | { type: 'claim'; customer: Customer; item: Item }

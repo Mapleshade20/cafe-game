@@ -52,9 +52,13 @@ export interface Tip {
   split: [number, number];
 }
 
-export function computeTip(stars: Stars, patienceFraction: number, owner: Owner): Tip {
+export function isRushHour(elapsed: number): boolean {
+  return elapsed >= ROUND.seconds - ROUND.rushSeconds;
+}
+
+export function computeTip(stars: Stars, patienceFraction: number, owner: Owner, rush = false): Tip {
   const fast = patienceFraction > CUSTOMER.fastThreshold;
-  const total = CUSTOMER.tips[stars] * (fast ? 1 + CUSTOMER.fastBonus : 1);
+  const total = CUSTOMER.tips[stars] * (fast ? 1 + CUSTOMER.fastBonus : 1) * (rush ? ROUND.rushTipMultiplier : 1);
   const split: [number, number] = owner === 'shared' ? [total / 2, total / 2] : owner === 0 ? [total, 0] : [0, total];
   return { total, fast, split };
 }
@@ -98,7 +102,7 @@ export class Customers {
 
   /** `items` are the dishes currently on the field (rigid bodies). */
   update(dt: number, elapsed: number, items: Item[], events: CustomerEvents): void {
-    this.spawnTimer -= dt;
+    this.spawnTimer -= dt * (isRushHour(elapsed) ? ROUND.rushSpawnRate : 1);
     const dir = this.spawnTimer <= 0 && this.active.length < QUEUE.max ? this.pickDir() : null;
     if (dir !== null) {
       this.spawn(elapsed, dir);

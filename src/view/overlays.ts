@@ -1,9 +1,7 @@
 import Phaser from 'phaser';
 import { CANVAS } from '../sim/config';
 import type { Game } from '../sim/game';
-import { ANIMAL_KINDS } from '../sim/recipes';
 import { PAL } from './art';
-import { ANIMAL_SHEETS } from './chars';
 import { fmtMoney } from './hud';
 import { ART, artImage, makeTexture, snap } from './pixel';
 import { DIFFICULTIES, settings } from './settings';
@@ -78,8 +76,6 @@ export class Overlays {
   private pause: Phaser.GameObjects.Container;
   private dim: Phaser.GameObjects.Rectangle;
   private countdownText: Phaser.GameObjects.Text;
-  private titleAnimals: Phaser.GameObjects.Sprite[] = [];
-  private prompt: Phaser.GameObjects.Text;
   private menuRows: { t: Phaser.GameObjects.Text; mode: '1p' | '2p' }[] = [];
   private diffText!: Phaser.GameObjects.Text;
   private selection!: Phaser.GameObjects.Rectangle;
@@ -90,10 +86,11 @@ export class Overlays {
     private scene: Phaser.Scene,
     private game: Game,
     private solo: boolean,
+    private onStart: () => void,
   ) {
     this.dim = scene.add.rectangle(CX, CY, CANVAS.w, CANVAS.h, 0x1a1210, 0.6).setDepth(DEPTH.overlay);
     this.title = this.buildTitle();
-    this.prompt = text(scene, CX, 580, 'SPACE / ENTER TO START', 32, '#fff4dc', FONT.title).setDepth(DEPTH.overlay + 2);
+    this.refreshMenu();
     this.countdownText = text(scene, CX, CY - 20, '', 128, '#fff4dc', FONT.pixel).setDepth(DEPTH.overlay + 2).setVisible(false);
     this.pause = this.buildPause();
     // Always-visible reminder on the bottom wall.
@@ -102,42 +99,25 @@ export class Overlays {
 
   private buildTitle(): Phaser.GameObjects.Container {
     const s = this.scene;
-    const parts: Phaser.GameObjects.GameObject[] = [];
-    panel(s, 'title-panel', 400, 284);
-    parts.push(artImage(s, CX, 336, 'title-panel'));
-    parts.push(text(s, CX, 100, 'ZOO CAFE', 64, '#613519', FONT.title).setShadow(ART, ART, '#dfb878'));
-    parts.push(text(s, CX, 146, 'THROW KITCHEN', 32, '#31534c', FONT.title).setShadow(0, 0));
-    parts.push(s.add.rectangle(CX, 580, 460, 48, 0x24474a));
-
-    // Animals hopping around the menu.
-    const spots = [CX - 300, CX + 300, CX + 230];
-    ANIMAL_KINDS.forEach((kind, i) => {
-      const a = s.add.sprite(snap(spots[i]), 262, ANIMAL_SHEETS[kind].key, 0).setScale(ART).setOrigin(0.5, 1);
-      a.play(`${kind}-idle`);
-      if (i > 0) a.setFlipX(true);
-      this.titleAnimals.push(a);
-      parts.push(a);
-    });
-
-    this.selection = s.add.rectangle(CX, 204, 362, 40, 0x613519);
+    const x = 222;
+    panel(s, 'attract-card', 206, 202);
+    const parts: Phaser.GameObjects.GameObject[] = [artImage(s, x, 408, 'attract-card')];
+    parts.push(plain(s, x, 226, 'LIVE DEMO   /   BOT vs BOT', '#31534c'));
+    parts.push(text(s, x, 260, 'ZOO CAFE', 64, INK, FONT.title).setShadow(ART, ART, '#dfb878'));
+    parts.push(plain(s, x, 310, 'THROW KITCHEN', '#31534c', 32));
+    parts.push(plain(s, x, 344, 'Throw through ice or fire to cook.'));
+    parts.push(plain(s, x, 364, 'Land their order in the garden for tips.'));
+    this.selection = s.add.rectangle(x, 404, 360, 38, 0x613519);
     parts.push(this.selection);
-    const solo = text(s, CX, 200, '', 32, INK, FONT.title).setShadow(0, 0);
-    this.diffText = plain(s, CX, 236, '');
-    const duo = text(s, CX, 276, '', 32, INK, FONT.title).setShadow(0, 0);
-    this.menuRows = [
-      { t: solo, mode: '1p' },
-      { t: duo, mode: '2p' },
-    ];
+    const solo = text(s, x, 400, '', 32, INK, FONT.title).setShadow(0, 0);
+    this.diffText = plain(s, x, 432, '');
+    const duo = text(s, x, 462, '', 32, INK, FONT.title).setShadow(0, 0);
+    this.menuRows = [{ t: solo, mode: '1p' }, { t: duo, mode: '2p' }];
     parts.push(solo, this.diffText, duo);
-    parts.push(plain(s, CX, 312, 'W/S ↑/↓ choose    A/D ←/→ bot difficulty', '#a0522d'));
-
-    const how = [
-      'Throw food through FREEZE / GRILL, or blend two in a BLENDER.',
-      'Land the dish in the garden: the animal that ordered it walks over and pays.',
-      'Your rim color = your tip. Shared dishes split it. Grumpy animals cost both.',
-    ];
-    how.forEach((line, i) => parts.push(plain(s, CX, 344 + i * 22, line)));
-    parts.push(...controls(s, 428, false));
+    parts.push(plain(s, x, 500, 'W/S: players     A/D: bot difficulty'));
+    parts.push(s.add.rectangle(x, 548, 350, 48, 0x24474a).setInteractive({ useHandCursor: true }).on('pointerdown', this.onStart));
+    parts.push(text(s, x, 546, 'SPACE / ENTER: PLAY', 32, '#fff4dc', FONT.title));
+    parts.push(plain(s, x, 584, 'Hold W: charge   S: hook   P: controls', '#31534c'));
     return s.add.container(0, 0, parts).setDepth(DEPTH.overlay + 1);
   }
 
@@ -171,11 +151,13 @@ export class Overlays {
     const right = code === 'KeyD' || code === 'ArrowRight';
     if (up || down) {
       settings.mode = settings.mode === '1p' ? '2p' : '1p';
+      this.refreshMenu();
       return 'move';
     }
     if ((left || right) && settings.mode === '1p') {
       const i = DIFFICULTIES.indexOf(settings.difficulty);
       settings.difficulty = DIFFICULTIES[(i + (right ? 1 : DIFFICULTIES.length - 1)) % DIFFICULTIES.length];
+      this.refreshMenu();
       return 'move';
     }
     if (code === 'Space' || code === 'Enter') return 'start';
@@ -254,17 +236,16 @@ export class Overlays {
     this.results = s.add.container(0, 0, parts).setDepth(DEPTH.overlay + 2);
   }
 
-  update(time: number): void {
+  update(onTitle: boolean): void {
     const screen = this.game.screen;
-    const onTitle = screen === 'title';
     this.title.setVisible(onTitle);
-    this.prompt.setVisible(onTitle);
     this.dim.setVisible(onTitle || screen === 'results' || screen === 'countdown' || this.paused);
     this.dim.setAlpha(this.paused ? 1 : screen === 'countdown' ? 0.25 : 1);
-    this.dim.fillAlpha = screen === 'results' ? 0.82 : 0.6;
-    this.hint.setVisible(screen === 'play' || screen === 'countdown');
-    if (!onTitle) return;
-    this.titleAnimals.forEach((a, i) => a.setY(snap(262 - Math.abs(Math.sin(time * 5 + i)) * 10)));
+    this.dim.fillAlpha = onTitle ? 0.12 : screen === 'results' ? 0.82 : 0.6;
+    this.hint.setVisible(!onTitle && (screen === 'play' || screen === 'countdown'));
+  }
+
+  private refreshMenu(): void {
     for (const row of this.menuRows) {
       const sel = row.mode === settings.mode;
       const label = row.mode === '1p' ? '1 PLAYER  vs  BOT' : '2 PLAYERS';
