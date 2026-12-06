@@ -24,15 +24,71 @@ export const SFX = [
   'despawn',
   'animal-squeak',
   'animal-chirp',
+  // Voice lines from the Toss Zoo audio pack (Kenney Voiceover Pack, CC0).
+  'voice-ready',
+  'voice-3',
+  'voice-2',
+  'voice-1',
+  'voice-go',
+  'voice-time-over',
+  'voice-you-win',
 ] as const;
 export type SfxName = (typeof SFX)[number];
 
-export const MUSIC = ['game-loop', 'title-loop'] as const;
+export const MUSIC = ['game-loop', 'title-loop', 'main-bgm', 'bgm-2', 'bgm-3'] as const;
 export type MusicName = (typeof MUSIC)[number];
 
+/** The background playlist on every screen. `BGM` starts it; the tracks then play in turn and loop. */
+export const BGM: MusicName = 'main-bgm';
+const PLAYLIST: MusicName[] = ['main-bgm', 'bgm-2', 'bgm-3'];
+
+/**
+ * SFX taken from the Toss Zoo audio pack (`assets/audio/pack/sfx/`). A name that is not listed here
+ * keeps its original file in `assets/audio/sfx/`. Delete a line to go back to the original sound.
+ */
+const PACK_SFX: Partial<Record<SfxName, string>> = {
+  throw: 'throw',
+  'bounce-wall': 'bounce',
+  'bounce-foam': 'bounce_crate',
+  'hook-fire': 'claw_shoot',
+  'hook-catch': 'claw_snap',
+  freeze: 'ice',
+  grill: 'fire',
+  'blender-out': 'pop_land',
+  serve: 'good_right_dish',
+  coin: 'tip_coins',
+  angry: 'angry_leave',
+  'countdown-beep': 'tick',
+  go: 'jingle_go',
+  'time-up': 'jingle_time_up',
+  'win-jingle': 'jingle_win',
+  'ui-click': 'ui_click',
+  pickup: 'ui_select',
+  despawn: 'deny',
+  'animal-squeak': 'monkey',
+  'voice-ready': 'voice_ready',
+  'voice-3': 'voice_3',
+  'voice-2': 'voice_2',
+  'voice-1': 'voice_1',
+  'voice-go': 'voice_go',
+  'voice-time-over': 'voice_time_over',
+  'voice-you-win': 'voice_you_win',
+};
+const PACK_MUSIC: Partial<Record<MusicName, string>> = {
+  'main-bgm': 'main-bgm', // MintoDog, "8bit Action Ending"
+  'bgm-2': 'bgm-2', // MintoDog, "8bit Action Final Boss Battle"
+  'bgm-3': 'bgm-3', // IndieDevs, "Pixel Paradise"
+};
+
 export function preloadAudio(load: Phaser.Loader.LoaderPlugin): void {
-  for (const name of SFX) load.audio(`sfx-${name}`, `assets/audio/sfx/${name}.mp3`);
-  for (const name of MUSIC) load.audio(`music-${name}`, `assets/audio/music/${name}.mp3`);
+  for (const name of SFX) {
+    const pack = PACK_SFX[name];
+    load.audio(`sfx-${name}`, pack ? `assets/audio/pack/sfx/${pack}.mp3` : `assets/audio/sfx/${name}.mp3`);
+  }
+  for (const name of MUSIC) {
+    const pack = PACK_MUSIC[name];
+    load.audio(`music-${name}`, pack ? `assets/audio/pack/music/${pack}.mp3` : `assets/audio/music/${name}.mp3`);
+  }
 }
 
 interface PlayOpts {
@@ -72,10 +128,16 @@ export class Audio {
 
   playMusic(name: MusicName, volume = 0.35): void {
     if (this.musicName === name && this.music?.isPlaying) return;
+    if (name === BGM && this.musicName !== null && PLAYLIST.includes(this.musicName) && this.music?.isPlaying) return;
     this.music?.stop();
     this.music?.destroy();
     this.musicName = name;
-    this.music = this.sound.add(`music-${name}`, { loop: true, volume });
+    const inPlaylist = PLAYLIST.includes(name);
+    this.music = this.sound.add(`music-${name}`, { loop: !inPlaylist, volume });
+    if (inPlaylist) {
+      const next = PLAYLIST[(PLAYLIST.indexOf(name) + 1) % PLAYLIST.length];
+      this.music.once('complete', () => this.playMusic(next, volume));
+    }
     this.music.play();
   }
 

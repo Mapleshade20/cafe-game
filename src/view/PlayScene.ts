@@ -9,7 +9,7 @@ import { Game, type Screen } from '../sim/game';
 import type { Item, PlayerId } from '../sim/items';
 import type { RawBase } from '../sim/recipes';
 import { BASE_INFO, dishMatches, isRawBase } from '../sim/recipes';
-import { Audio } from './audio';
+import { Audio, BGM } from './audio';
 import { CustomerViews } from './customers';
 import { Fx } from './fx';
 import { Hud } from './hud';
@@ -87,7 +87,7 @@ export class PlayScene extends Phaser.Scene {
     this.hud = new Hud(this, this.sim, (s) => audio!.play('countdown-beep', { volume: 0.25, rate: s <= 3 ? 1.5 : 1.2 }), this.bot !== null);
     this.overlays = new Overlays(this, this.sim, this.bot !== null);
 
-    if (this.sim.screen === 'title') audio.playMusic('title-loop', 0.3);
+    if (this.sim.screen === 'title') audio.playMusic(BGM, 0.3);
 
     this.unsubscribe = onKey((code) => this.onKey(code));
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
@@ -119,7 +119,7 @@ export class PlayScene extends Phaser.Scene {
       // Mid-round restart for when the field gets jammed: same sides, same level.
       this.scene.restart({ round: g.round, screen: 'countdown', seed: this.seed });
     } else if ((code === 'KeyH' && (this.paused || g.screen === 'results')) || (code === 'Escape' && g.screen === 'results')) {
-      audio?.playMusic('title-loop', 0.3);
+      audio?.playMusic(BGM, 0.3);
       this.scene.restart({ screen: 'title' });
     }
   }
@@ -218,27 +218,33 @@ export class PlayScene extends Phaser.Scene {
     switch (e.type) {
       case 'countdown':
         a.play('countdown-beep', { volume: 0.5 });
+        if (e.n === 3) a.play('voice-3', { volume: 0.8 });
+        else if (e.n === 2) a.play('voice-2', { volume: 0.8 });
+        else if (e.n === 1) a.play('voice-1', { volume: 0.8 });
         this.overlays.beat(String(e.n));
         break;
       case 'go':
         a.play('go', { volume: 0.7 });
+        a.play('voice-go', { volume: 0.8 });
         this.overlays.beat('GO!');
         fx.flash(0xfff4dc, 0.25);
-        a.playMusic('game-loop', 0.32);
+        a.playMusic(BGM, 0.32);
         break;
       case 'timeUp': {
         a.play('time-up', { volume: 0.7 });
+        a.play('voice-time-over', { volume: 0.8 });
         const w = this.sim.winner;
         const tint = w === null ? [0xffcc3a, 0xffffff] : [COLORS.players[w], 0xffcc3a, 0xffffff];
         this.overlays.showResults(() => {
           a.play('win-jingle', { volume: 0.7 });
+          a.play('voice-you-win', { volume: 0.8 });
           fx.shake(10, 260);
           fx.flash(0xffffff, 0.5, 220);
           for (let i = 0; i < 6; i++) {
             this.time.delayedCall(i * 180, () => fx.burst(fx.confetti, { x: 160 + i * 192, y: 120 }, 36, tint));
           }
         });
-        a.playMusic('title-loop', 0.25);
+        a.playMusic(BGM, 0.3);
         break;
       }
       case 'throw': {

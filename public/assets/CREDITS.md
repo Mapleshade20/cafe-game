@@ -35,6 +35,12 @@ All audio is CC0. SFX are mono mp3 (96k, leading silence trimmed); music is ster
 | bubbles 'pop' | farfadet46 | CC0 | https://opengameart.org/content/bubbles-pop |
 | Freeze spell | artisticdude | CC0 | https://opengameart.org/content/freeze-spell-0 |
 | Motor sound effect | EZduzziteh | CC0 | https://opengameart.org/content/motor-sound-effect |
+| Kenney Impact Sounds (`pack/sfx`) | Kenney | CC0 | https://kenney.nl/assets/impact-sounds |
+| Kenney Voiceover Pack (`pack/sfx/voice_*`) | Kenney | CC0 | https://kenney.nl/assets/voiceover-pack |
+| Kenney Music Jingles (`pack/sfx/jingle_*`) | Kenney | CC0 | https://kenney.nl/assets/music-jingles |
+| Kenney Interface, RPG and Digital Audio (`pack/sfx`) | Kenney | CC0 | https://kenney.nl/assets |
+| 8bit Action: "Ending" (`pack/music/main-bgm`), "Final Boss Battle" (`pack/music/bgm-2`) | MintoDog | CC0 | https://opengameart.org/users/mintodog |
+| 10 Track Modern Chiptune Demo: "Pixel Paradise" (`pack/music/bgm-3`) | IndieDevs | CC0 | https://opengameart.org/users/indiedevs |
 
 ### Files
 
