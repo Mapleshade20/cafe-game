@@ -209,7 +209,7 @@ export class Bot {
       if (pos.y < garden) continue; // already delivered (or on its way)
       if (isRawPlain(item)) continue;
       // Only settled dishes: never yank back something still flying toward the garden.
-      if (Math.hypot(item.body!.velocity.x, item.body!.velocity.y) > 0.4) continue;
+      if (item.stoppedAt === null) continue;
       if (!orders.some((c) => c.dish.base === item.base)) continue;
       const dx = pos.x - me.anchor.x;
       const dy = pos.y - me.anchor.y;
@@ -243,7 +243,13 @@ export class Bot {
   private findShot(item: Item, goal: Goal): Plan | null {
     const me = this.me;
     const n = this.p.samples;
-    const angles = Array.from({ length: n }, (_, i) => AIM_CENTER - AIM_HALF + 0.05 + ((2 * AIM_HALF - 0.1) * i) / (n - 1));
+    // With digital steering only whole ticks of rotation are reachable. Don't plan a bank
+    // shot off a narrow slanted face at an angle the controls can't actually produce.
+    const step = AIM.turnSpeed / 60;
+    const angles = Array.from({ length: n }, (_, i) => {
+      const a = AIM_CENTER - AIM_HALF + 0.05 + ((2 * AIM_HALF - 0.1) * i) / (n - 1);
+      return clampAim(me.angle + Math.round((a - me.angle) / step) * step);
+    });
     const ok = angles.map((a) => CHARGES.map((c) => this.meets(item, goal, a, c)));
     let best: { i: number; j: number; score: number } | null = null;
     for (let i = 0; i < n; i++) {

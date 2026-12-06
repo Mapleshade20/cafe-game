@@ -7,8 +7,8 @@ import { makeItem, type Item } from './items';
 import type { PlayerInput } from './players';
 import { ANIMALS, blend, ingredientsOf, type Dish } from './recipes';
 import { Bot, type Difficulty } from './ai';
-import { generateLevel, insideConvex, mulberry32 } from './level';
-import { tracePath } from './world';
+import { classicLevel, generateLevel, insideConvex, mulberry32, obstacleBounds, obstacleHull } from './level';
+import { pointBlocked, tracePath } from './world';
 
 const IDLE: PlayerInput = { turn: 0, throwHeld: false, hook: false, cycle: false };
 const DT = 1 / 60;
@@ -482,6 +482,8 @@ describe('random levels', () => {
 
   it('every generated level is playable, mirror-symmetric and leaves the garden and stations clear', () => {
     const kinds = new Set<string>();
+    const profiles = new Set<string>();
+    const angles = new Set<number>();
     for (const seed of seeds) {
       const level = generateLevel(seed);
       kinds.add(level.name);
@@ -491,9 +493,20 @@ describe('random levels', () => {
       expect(level.zones.some((z) => z.kind === 'freeze')).toBe(true);
       expect(level.zones.some((z) => z.kind === 'grill')).toBe(true);
       expect(level.blenders.length).toBeGreaterThanOrEqual(1);
+      for (const o of level.obstacles) {
+        profiles.add(o.shape!);
+        angles.add(Math.abs(o.angle!));
+        const twin = level.obstacles.find(t => Math.abs(t.x + o.x - 1280) < 0.01 && t.y === o.y)!;
+        expect(twin.kind).toBe(o.kind);
+        const mirror = obstacleHull(twin);
+        for (const p of obstacleHull(o)) {
+          expect(mirror.some(q => Math.hypot(p.x + q.x, p.y - q.y) < 0.01)).toBe(true);
+          expect(insideConvex(level.shape, { x: o.x + p.x, y: o.y + p.y }, 23.99)).toBe(true);
+        }
+      }
       const boxes = [
         ...level.zones.map((z) => z.rect),
-        ...level.obstacles.map((o) => ({ x: o.x - o.w / 2, y: o.y - o.h / 2, w: o.w, h: o.h })),
+        ...level.obstacles.map(obstacleBounds),
         ...level.blenders.map((b) => ({ x: b.x - level.blenderRadius, y: b.y - level.blenderRadius, w: level.blenderRadius * 2, h: level.blenderRadius * 2 })),
       ];
       for (const b of boxes) {
@@ -510,6 +523,31 @@ describe('random levels', () => {
         }
     }
     expect(kinds.size).toBeGreaterThanOrEqual(4);
+    expect(profiles.size).toBe(4);
+    expect(angles.size).toBeGreaterThan(4);
+  });
+
+  it('the hook and aim preview follow a moved, tilted obstacle instead of its bounding box', () => {
+    const obstacle = { kind: 'heavy' as const, x: 400, y: 400, w: 96, h: 20, angle: Math.PI / 4 };
+    const game = new Game(0, 'play', { ...classicLevel(), obstacles: [obstacle], zones: [], blenders: [] });
+    Matter.Body.setPosition(game.world.foams[0], { x: 640, y: 400 });
+    expect(pointBlocked(game.world, { x: 400, y: 400 })).toBe(false);
+    expect(pointBlocked(game.world, { x: 670, y: 430 })).toBe(true);
+    expect(pointBlocked(game.world, { x: 610, y: 430 })).toBe(false);
+
+    const from = { x: 640, y: 550 };
+    const [, hit, reflected] = tracePath(game.world, from, { x: 0, y: -1 }, 10, 1);
+    expect(hit.y).toBeCloseTo(400 + Math.SQRT2 * (10 + ITEM.radius));
+    expect(reflected.x).toBeLessThan(hit.x - 100);
+    expect(reflected.y).toBeCloseTo(hit.y);
+    const item = makeItem('grass', 'plain', 0);
+    game.items.add(item, from, { x: 0, y: -10 });
+    for (let i = 0; i < 60; i++) {
+      game.tick(DT, [IDLE, IDLE]);
+      if (Matter.Body.getVelocity(item.body!).x < -1) break;
+    }
+    expect(Matter.Body.getVelocity(item.body!).x).toBeLessThan(-1);
+    expect(Math.hypot(pos(item).x - hit.x, pos(item).y - hit.y)).toBeLessThan(10);
   });
 
   it('the aim preview still predicts bounces off slanted walls', () => {
@@ -535,6 +573,17 @@ describe('random levels', () => {
     expect(Math.hypot(pos(item).x - end.x, pos(item).y - end.y)).toBeLessThan(40);
   });
 
+  it('a throw grazing a diamond tip reflects off its rounded food-radius offset', () => {
+    const obstacle = { kind: 'heavy' as const, shape: 'diamond' as const, x: 640, y: 400, w: 100, h: 80 };
+    const game = new Game(0, 'play', { ...classicLevel(), obstacles: [obstacle], blenders: [] });
+    const tipY = obstacle.y - obstacle.h / 2;
+    const y = tipY - ITEM.radius + 1;
+    const [, contact, next] = tracePath(game.world, { x: 520, y }, { x: 1, y: 0 }, 8, 1);
+    expect(contact.x).toBeCloseTo(640 - Math.sqrt(ITEM.radius ** 2 - (tipY - y) ** 2));
+    expect(next.x).toBeGreaterThan(contact.x);
+    expect(next.y).toBeLessThan(y);
+  });
+
   it('a brittle block shatters on a real hit and stops blocking', () => {
     const level = { ...generateLevel(5), obstacles: [{ kind: 'brittle' as const, x: 640, y: 400, w: 50, h: 28 }], zones: [], blenders: [] };
     const game = new Game(0, 'play', level);
@@ -548,7 +597,8 @@ describe('random levels', () => {
 
 describe('bot', () => {
   function play(d: Difficulty, seed: number): Game {
-    const game = new Game(0, 'play', generateLevel(seed));
+    // Compare the two bots on the same layout and customer draw, not two random menus.
+    const game = new Game(0, 'play', generateLevel(seed), mulberry32(seed));
     const bot = new Bot(game, 1, d, mulberry32(seed));
     for (let i = 0; i < 60 * ROUND.seconds; i++) game.tick(DT, [IDLE, bot.input(DT)]);
     return game;

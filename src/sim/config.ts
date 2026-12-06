@@ -1,5 +1,5 @@
-// All tunable numbers live here. Speeds are in px per 1/60 s (Matter.js base-delta units)
-// unless the name says otherwise.
+// Movement defaults live in feel.json; these mutable objects are also used for live tuning.
+import feel from './feel.json';
 
 export interface Rect {
   x: number;
@@ -25,32 +25,24 @@ export const PHYSICS = {
 };
 
 export const ITEM = {
+  ...feel.ITEM,
   radius: 16,
-  restitution: 0.85,
-  // Exponential slowdown: a throw at speed v travels about v / frictionAir px in total.
-  frictionAir: 0.022,
   friction: 0.05,
   density: 0.001,
-  maxSpeed: 27,
-  stopSpeed: 0.2,
   restSeconds: 10,
   blinkSeconds: 2,
   maxCount: 40,
 };
 
 export const THROW = {
-  /** Tap = minSpeed, full charge = maxSpeed (reach ≈ speed / ITEM.frictionAir px). */
-  minSpeed: 6,
-  maxSpeed: 25,
-  chargeSeconds: 1,
-  restockSeconds: 0.6,
+  ...feel.THROW,
   /** Bounces shown by the aim preview. */
   previewBounces: 2,
 };
 
 export const AIM = {
+  ...feel.AIM,
   rangeDeg: 160,
-  turnSpeed: 2.4, // rad/s
 };
 
 export const PLAYER = {
@@ -58,18 +50,13 @@ export const PLAYER = {
 };
 
 export const HOOK = {
-  speed: 1500, // px/s, both out and back; no length limit, it flies until it hits something solid
-  cooldownSeconds: 1,
+  ...feel.HOOK,
   tipRadius: 8,
   sampleStep: 6, // px between hit tests along the hook path each tick
 };
 
 export const FOAM = {
-  /** Mass relative to one food item. Lower = gets knocked further. */
-  massRatio: 6,
-  /** Sliding damping; higher = stops sooner after being hit. */
-  frictionAir: 0.1,
-  restitution: 0.2,
+  ...feel.FOAM,
   /** Centers + sizes. Kept small so most of the field stays open for bank shots. */
   blocks: [
     { x: 640, y: 330, w: 90, h: 24 },
@@ -84,6 +71,7 @@ export const ZONES = {
 };
 
 export const BLENDER = {
+  ...feel.BLENDER,
   center: { x: 1180, y: 480 },
   radius: 30,
   /** Intake reach beyond the shell: items touching this ring from any side get sucked in. */
@@ -91,8 +79,6 @@ export const BLENDER = {
   capacity: 2,
   blendSeconds: 3,
   singleWaitSeconds: 10,
-  /** Products slide out toward the staff slots and stop a short way from the machine. */
-  ejectSpeed: 2.8,
 };
 
 const QUEUE_RECT: Rect = { x: FIELD.x, y: FIELD.y, w: FIELD.w, h: 170 };
@@ -101,6 +87,7 @@ const QUEUE_RECT: Rect = { x: FIELD.x, y: FIELD.y, w: FIELD.w, h: 170 };
 export type WalkDir = 1 | -1;
 
 export const QUEUE = {
+  ...feel.QUEUE,
   /** Order area: no collision at all. Dishes that land here attract the animal that ordered them. */
   rect: QUEUE_RECT,
   /** Animal positions are body centers; the view draws feet ~24 px lower. One lane per direction. */
@@ -110,9 +97,6 @@ export const QUEUE = {
   frontX: { 1: FIELD.x + FIELD.w - 60, [-1]: FIELD.x + 60 } as Record<WalkDir, number>,
   exitX: { 1: FIELD.x + FIELD.w + 50, [-1]: FIELD.x - 50 } as Record<WalkDir, number>,
   spacing: 140,
-  walkSpeed: 45, // px/s, the slow shuffle along the line
-  fetchSpeed: 340, // px/s, walking over to grab a dish
-  leaveSpeed: 380, // px/s
   pickupRadius: 40, // fetchers stay a bit below the top wall, so they need some reach
   max: 4,
 };

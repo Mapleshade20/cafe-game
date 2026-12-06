@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { CANVAS, FIELD, QUEUE } from '../sim/config';
-import type { Level, ObstacleKind, ZoneKind } from '../sim/level';
-import { makeTexture, type Painter } from './pixel';
+import { edgePlanes, obstacleBounds, obstacleHull, type Level, type Obstacle, type ObstacleKind, type ZoneKind } from '../sim/level';
+import { ART, makeTexture, Painter } from './pixel';
 
 // Procedural pixel textures for everything that is specific to this game (stations, plates,
 // particles). Sizes are in art pixels; every image is shown at ART scale.
@@ -198,51 +198,70 @@ export function zoneKey(scene: Phaser.Scene, kind: ZoneKind, ww: number, wh: num
   return key;
 }
 
-/** Obstacle texture per kind and size: light cushion, hay bale, heavy iron crate, cracked clay pot. */
-export function obstacleKey(scene: Phaser.Scene, kind: ObstacleKind, ww: number, wh: number): string {
-  const w = A(ww);
-  const h = A(wh);
-  const key = `obstacle-${kind}-${w}x${h}`;
-  if (scene.textures.exists(key)) return key;
+/** Bake the fixed orientation onto the art grid; reuse texture slots across random rounds. */
+export function obstacleKey(scene: Phaser.Scene, o: Obstacle, index: number): string {
+  const key = `obstacle-${index}`;
+  const material = document.createElement('canvas');
+  material.width = A(o.w);
+  material.height = A(o.h);
+  paintObstacle(new Painter(material.getContext('2d')!), o.kind, material.width, material.height);
+  const bounds = obstacleBounds(o);
+  const w = 2 * Math.ceil(bounds.w / (2 * ART)), h = 2 * Math.ceil(bounds.h / (2 * ART));
+  const faces = edgePlanes(obstacleHull(o));
   makeTexture(scene, key, w, h, (p) => {
-    if (kind === 'foam') return paintHay(p, w, h);
-    if (kind === 'light') {
-      // Puffy pink cushion with a button tuft.
-      p.rrect(0, 0, w, h, 3, '#a8506a');
-      p.rrect(1, 1, w - 2, h - 2, 3, '#ff9fbd');
-      p.rect(3, 2, w - 6, 1, '#ffd0de');
-      p.rect(3, h - 3, w - 6, 1, '#e77c9c');
-      for (let x = Math.floor(w / 4); x < w - 2; x += Math.floor(w / 4)) p.px(x, Math.floor(h / 2), '#c45a7a');
-      return;
-    }
-    if (kind === 'heavy') {
-      // Dark iron-banded crate: reads as "won't budge".
-      p.rrect(0, 0, w, h, 1, PAL.outline);
-      p.rect(1, 1, w - 2, h - 2, '#5a3a22');
-      for (let y = 3; y < h - 2; y += 4) p.rect(2, y, w - 4, 1, '#4a2e1a');
-      p.rect(1, 1, w - 2, 2, '#6e6e78').rect(1, h - 3, w - 2, 2, '#6e6e78');
-      p.rect(1, 1, 2, h - 2, '#6e6e78').rect(w - 3, 1, 2, h - 2, '#6e6e78');
-      for (const [x, y] of [[2, 2], [w - 3, 2], [2, h - 3], [w - 3, h - 3]]) p.px(x, y, '#c8c8d0');
-      p.rect(3, 3, w - 6, 1, '#7a5230');
-      return;
-    }
-    // Brittle: terracotta block with cracks — one good hit shatters it.
-    p.rrect(0, 0, w, h, 2, PAL.outline);
-    p.rrect(1, 1, w - 2, h - 2, 2, '#d9774a');
-    p.rect(2, 1, w - 4, 1, '#f29a6a');
-    p.rect(2, h - 2, w - 4, 1, '#a8502a');
-    let x = Math.floor(w * 0.3);
-    for (let y = 2; y < h - 2; y++) {
-      p.px(x, y, '#6a2a12');
-      x += hash(x, y, 77) < 0.5 ? 1 : -1;
-    }
-    x = Math.floor(w * 0.7);
-    for (let y = h - 3; y > h / 2; y--) {
-      p.px(x, y, '#6a2a12');
-      x += hash(x, y, 78) < 0.5 ? 1 : -1;
+    p.ctx.save();
+    p.ctx.translate(w / 2, h / 2);
+    p.ctx.rotate(o.angle ?? 0);
+    p.ctx.drawImage(material, -o.w / (2 * ART), -o.h / (2 * ART), o.w / ART, o.h / ART);
+    p.ctx.restore();
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const dx = (x + 0.5 - w / 2) * ART, dy = (y + 0.5 - h / 2) * ART;
+      const inset = Math.min(...faces.map(({ n, c }) => n.x * dx + n.y * dy - c));
+      if (inset < 0) p.ctx.clearRect(x, y, 1, 1);
+      else if (inset < ART) p.px(x, y, PAL.outline);
+      else if (inset < ART * 2) p.px(x, y, dy < 0 ? '#ffffff55' : '#321c1944');
     }
   });
   return key;
+}
+
+function paintObstacle(p: Painter, kind: ObstacleKind, w: number, h: number): void {
+  if (kind === 'foam') return paintHay(p, w, h);
+  if (kind === 'light') {
+    // Puffy pink cushion with a button tuft.
+    p.rrect(0, 0, w, h, 3, '#a8506a');
+    p.rrect(1, 1, w - 2, h - 2, 3, '#ff9fbd');
+    p.rect(3, 2, w - 6, 1, '#ffd0de');
+    p.rect(3, h - 3, w - 6, 1, '#e77c9c');
+    for (let x = Math.floor(w / 4); x < w - 2; x += Math.floor(w / 4)) p.px(x, Math.floor(h / 2), '#c45a7a');
+    return;
+  }
+  if (kind === 'heavy') {
+    // Dark iron-banded crate: reads as "won't budge".
+    p.rrect(0, 0, w, h, 1, PAL.outline);
+    p.rect(1, 1, w - 2, h - 2, '#5a3a22');
+    for (let y = 3; y < h - 2; y += 4) p.rect(2, y, w - 4, 1, '#4a2e1a');
+    p.rect(1, 1, w - 2, 2, '#6e6e78').rect(1, h - 3, w - 2, 2, '#6e6e78');
+    p.rect(1, 1, 2, h - 2, '#6e6e78').rect(w - 3, 1, 2, h - 2, '#6e6e78');
+    for (const [x, y] of [[2, 2], [w - 3, 2], [2, h - 3], [w - 3, h - 3]]) p.px(x, y, '#c8c8d0');
+    p.rect(3, 3, w - 6, 1, '#7a5230');
+    return;
+  }
+  // Brittle: terracotta block with cracks — one good hit shatters it.
+  p.rrect(0, 0, w, h, 2, PAL.outline);
+  p.rrect(1, 1, w - 2, h - 2, 2, '#d9774a');
+  p.rect(2, 1, w - 4, 1, '#f29a6a');
+  p.rect(2, h - 2, w - 4, 1, '#a8502a');
+  let x = Math.floor(w * 0.3);
+  for (let y = 2; y < h - 2; y++) {
+    p.px(x, y, '#6a2a12');
+    x += hash(x, y, 77) < 0.5 ? 1 : -1;
+  }
+  x = Math.floor(w * 0.7);
+  for (let y = h - 3; y > h / 2; y--) {
+    p.px(x, y, '#6a2a12');
+    x += hash(x, y, 78) < 0.5 ? 1 : -1;
+  }
 }
 
 /**

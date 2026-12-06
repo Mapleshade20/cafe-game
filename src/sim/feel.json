@@ -1,0 +1,9 @@
+{
+  "AIM": { "turnSpeed": 2.4 },
+  "THROW": { "minSpeed": 5.2, "maxSpeed": 21.5, "chargeSeconds": 1, "restockSeconds": 0.6 },
+  "ITEM": { "frictionAir": 0.019, "restitution": 0.85, "maxSpeed": 24, "stopSpeed": 0.2 },
+  "HOOK": { "speed": 1500, "cooldownSeconds": 1 },
+  "QUEUE": { "walkSpeed": 45, "fetchSpeed": 200, "leaveSpeed": 380 },
+  "BLENDER": { "ejectSpeed": 2.8 },
+  "FOAM": { "massRatio": 6, "frictionAir": 0.1, "restitution": 0.2 }
+}

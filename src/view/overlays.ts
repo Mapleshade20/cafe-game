@@ -53,13 +53,13 @@ function controls(scene: Phaser.Scene, y: number, solo: boolean): Phaser.GameObj
     ['swap food', ['Q'], ['/']],
   ];
   const cols = solo
-    ? [{ x: CX - 230, label: 'YOU  (either key set)', color: COLORS.players[0] }]
+    ? [{ x: CX - 230, label: 'YOU  (either key set)' }]
     : [
-        { x: CX - 340, label: 'P1', color: COLORS.players[0] },
-        { x: CX + 30, label: 'P2', color: COLORS.players[1] },
+        { x: CX - 340, label: 'P1' },
+        { x: CX + 30, label: 'P2' },
       ];
   cols.forEach((col, ci) => {
-    parts.push(text(scene, col.x + 8, y, col.label, 16, css(col.color)).setOrigin(0, 0.5));
+    parts.push(plain(scene, col.x + 8, y, col.label, css(COLORS.playersDark[ci]), 16, 0));
     rows.forEach(([label, k1, k2], j) => {
       const yy = y + 28 + j * 26;
       const keys = solo ? [...k1, ...k2] : ci === 0 ? k1 : k2;
@@ -82,6 +82,7 @@ export class Overlays {
   private prompt: Phaser.GameObjects.Text;
   private menuRows: { t: Phaser.GameObjects.Text; mode: '1p' | '2p' }[] = [];
   private diffText!: Phaser.GameObjects.Text;
+  private selection!: Phaser.GameObjects.Rectangle;
   private hint: Phaser.GameObjects.Text;
   private paused = false;
 
@@ -92,7 +93,7 @@ export class Overlays {
   ) {
     this.dim = scene.add.rectangle(CX, CY, CANVAS.w, CANVAS.h, 0x1a1210, 0.6).setDepth(DEPTH.overlay);
     this.title = this.buildTitle();
-    this.prompt = text(scene, CX, 590, 'SPACE / ENTER TO START', 32, css(COLORS.gold), FONT.title).setDepth(DEPTH.overlay + 2);
+    this.prompt = text(scene, CX, 580, 'SPACE / ENTER TO START', 32, '#fff4dc', FONT.title).setDepth(DEPTH.overlay + 2);
     this.countdownText = text(scene, CX, CY - 20, '', 128, '#fff4dc', FONT.pixel).setDepth(DEPTH.overlay + 2).setVisible(false);
     this.pause = this.buildPause();
     // Always-visible reminder on the bottom wall.
@@ -104,8 +105,9 @@ export class Overlays {
     const parts: Phaser.GameObjects.GameObject[] = [];
     panel(s, 'title-panel', 400, 284);
     parts.push(artImage(s, CX, 336, 'title-panel'));
-    parts.push(text(s, CX, 100, 'ZOO CAFE', 64, '#ffcc3a', FONT.title));
-    parts.push(text(s, CX, 146, 'THROW KITCHEN', 32, '#fff4dc', FONT.title));
+    parts.push(text(s, CX, 100, 'ZOO CAFE', 64, '#613519', FONT.title).setShadow(ART, ART, '#dfb878'));
+    parts.push(text(s, CX, 146, 'THROW KITCHEN', 32, '#31534c', FONT.title).setShadow(0, 0));
+    parts.push(s.add.rectangle(CX, 580, 460, 48, 0x24474a));
 
     // Animals hopping around the menu.
     const spots = [CX - 300, CX + 300, CX + 230];
@@ -117,9 +119,11 @@ export class Overlays {
       parts.push(a);
     });
 
-    const solo = text(s, CX, 200, '', 32, '#fff4dc', FONT.title);
-    this.diffText = text(s, CX, 236, '', 16, '#fff4dc');
-    const duo = text(s, CX, 276, '', 32, '#fff4dc', FONT.title);
+    this.selection = s.add.rectangle(CX, 204, 362, 40, 0x613519);
+    parts.push(this.selection);
+    const solo = text(s, CX, 200, '', 32, INK, FONT.title).setShadow(0, 0);
+    this.diffText = plain(s, CX, 236, '');
+    const duo = text(s, CX, 276, '', 32, INK, FONT.title).setShadow(0, 0);
     this.menuRows = [
       { t: solo, mode: '1p' },
       { t: duo, mode: '2p' },
@@ -254,7 +258,7 @@ export class Overlays {
     const screen = this.game.screen;
     const onTitle = screen === 'title';
     this.title.setVisible(onTitle);
-    this.prompt.setVisible(onTitle).setAlpha(Math.sin(time * 4) > -0.3 ? 1 : 0.4);
+    this.prompt.setVisible(onTitle);
     this.dim.setVisible(onTitle || screen === 'results' || screen === 'countdown' || this.paused);
     this.dim.setAlpha(this.paused ? 1 : screen === 'countdown' ? 0.25 : 1);
     this.dim.fillAlpha = screen === 'results' ? 0.82 : 0.6;
@@ -264,11 +268,12 @@ export class Overlays {
     for (const row of this.menuRows) {
       const sel = row.mode === settings.mode;
       const label = row.mode === '1p' ? '1 PLAYER  vs  BOT' : '2 PLAYERS';
-      row.t.setText(sel ? `▶ ${label} ◀` : label).setColor(sel ? '#ffcc3a' : '#c8b89a').setScale(sel ? 1 + Math.sin(time * 6) * 0.03 : 0.8);
+      row.t.setText(sel ? `▶ ${label} ◀` : label).setColor(sel ? '#fff1bb' : INK);
+      if (sel) this.selection.setY(row.t.y + 4);
     }
     const d = settings.difficulty;
-    this.diffText.setText(settings.mode === '1p' ? `◀  BOT: ${d.toUpperCase()}  ▶` : `bot: ${d}`).setAlpha(settings.mode === '1p' ? 1 : 0.35);
-    this.diffText.setColor(d === 'hard' ? '#ff8a7a' : d === 'easy' ? '#9be08a' : '#fff4dc');
+    this.diffText.setVisible(settings.mode === '1p').setText(`◀  BOT: ${d.toUpperCase()}  ▶`);
+    this.diffText.setColor(d === 'hard' ? '#8a3227' : d === 'easy' ? '#315f31' : INK);
   }
 }
 

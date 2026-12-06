@@ -1,6 +1,6 @@
 import Matter from 'matter-js';
 import { BLENDER, ITEM, PHYSICS, QUEUE, STAFF, type Rect } from './config';
-import { OBSTACLE, classicLevel, edgePlanes, type Level, type ObstacleKind, type ZoneKind } from './level';
+import { OBSTACLE, classicLevel, edgePlanes, obstacleHull, type Level, type ObstacleKind, type ZoneKind } from './level';
 
 const { Bodies, Body, Composite, Engine } = Matter;
 
@@ -22,6 +22,8 @@ export const MASK = {
 
 export interface ObstacleBody {
   body: Matter.Body;
+  /** Fixed orientation: only subtract the body's live translation for local ray tests. */
+  faces: ReturnType<typeof edgePlanes>;
   kind: ObstacleKind;
   /** Hits left before a brittle block shatters (Infinity for the others). */
   hitsLeft: number;
@@ -86,18 +88,17 @@ export function createWorld(level: Level = classicLevel()): World {
   };
   const invisibleWalls = [QUEUE.rect, ...STAFF.slots.map((s) => s.rect)].map((r) => rectBody(r, foamOnlyOpts));
 
-  const obstacles: ObstacleBody[] = level.obstacles.map((o) => ({
-    kind: o.kind,
-    hitsLeft: OBSTACLE[o.kind].hits ?? Infinity,
-    body: Bodies.rectangle(o.x, o.y, o.w, o.h, {
+  const obstacles: ObstacleBody[] = level.obstacles.map((o) => {
+    const hull = obstacleHull(o);
+    const body = Bodies.fromVertices(o.x, o.y, [hull], {
       frictionAir: OBSTACLE[o.kind].frictionAir,
       restitution: OBSTACLE[o.kind].restitution,
       friction: 0,
-      inertia: Infinity, // stays axis-aligned: simpler to read, and lets raycasts use AABBs
-      chamfer: { radius: Math.min(8, o.h / 3) },
+      inertia: Infinity,
       collisionFilter: { category: CATEGORY.foam, mask: MASK.foam },
-    }),
-  }));
+    });
+    return { kind: o.kind, hitsLeft: OBSTACLE[o.kind].hits ?? Infinity, body, faces: edgePlanes(hull) };
+  });
 
   const sensorOpts = {
     isStatic: true,
@@ -142,30 +143,28 @@ interface RayHit {
   normal: Vec;
 }
 
-/** Where a unit ray enters an AABB, or null. Origin inside counts as no hit. */
-function rayEnterBox(o: Vec, d: Vec, minX: number, minY: number, maxX: number, maxY: number): RayHit | null {
-  let tMin = -Infinity;
-  let tMax = Infinity;
-  let normal: Vec = { x: 0, y: 0 };
-  for (const axis of ['x', 'y'] as const) {
-    const lo = axis === 'x' ? minX : minY;
-    const hi = axis === 'x' ? maxX : maxY;
-    if (Math.abs(d[axis]) < 1e-9) {
-      if (o[axis] < lo || o[axis] > hi) return null;
-      continue;
-    }
-    const t1 = (lo - o[axis]) / d[axis];
-    const t2 = (hi - o[axis]) / d[axis];
-    const near = Math.min(t1, t2);
-    if (near > tMin) {
-      tMin = near;
-      const sign = d[axis] > 0 ? -1 : 1;
-      normal = axis === 'x' ? { x: sign, y: 0 } : { x: 0, y: sign };
-    }
-    tMax = Math.min(tMax, Math.max(t1, t2));
+/** Sweep a food circle against the flat faces and rounded corners of the expanded hull. */
+function rayObstacle(o: Vec, d: Vec, obstacle: ObstacleBody, r: number, limit: number): RayHit | null {
+  const { bounds, position } = obstacle.body;
+  const ex = o.x + d.x * limit, ey = o.y + d.y * limit;
+  if (Math.max(o.x, ex) < bounds.min.x - r || Math.min(o.x, ex) > bounds.max.x + r ||
+      Math.max(o.y, ey) < bounds.min.y - r || Math.min(o.y, ey) > bounds.max.y + r) return null;
+  const p = { x: o.x - position.x, y: o.y - position.y };
+  for (const { n, c, a, b } of obstacle.faces) {
+    const toward = d.x * n.x + d.y * n.y;
+    if (toward <= 1e-9) continue;
+    const t = (c - r - p.x * n.x - p.y * n.y) / toward;
+    if (t < 0 || t > limit) continue;
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const along = (p.x + d.x * t - a.x) * dx + (p.y + d.y * t - a.y) * dy;
+    if (along >= 0 && along <= dx * dx + dy * dy) return { t, normal: n };
   }
-  if (tMax < tMin || tMin < 0) return null;
-  return { t: tMin, normal };
+  let best: RayHit | null = null;
+  for (const { a } of obstacle.faces) {
+    const hit = rayEnterCircle(p, d, a, r);
+    if (hit && hit.t <= limit && (!best || hit.t < best.t)) best = hit;
+  }
+  return best;
 }
 
 function rayEnterCircle(o: Vec, d: Vec, c: Vec, r: number): RayHit | null {
@@ -198,9 +197,8 @@ function rayExitField(world: World, o: Vec, d: Vec, radius: number): RayHit {
 /** First thing a thrown circle would bounce off: outer wall, foam block or blender shell. */
 function castRay(world: World, o: Vec, d: Vec, radius: number): RayHit {
   let best = rayExitField(world, o, d, radius);
-  for (const body of world.foams) {
-    const b = body.bounds;
-    const hit = rayEnterBox(o, d, b.min.x - radius, b.min.y - radius, b.max.x + radius, b.max.y + radius);
+  for (const obstacle of world.obstacles) {
+    const hit = rayObstacle(o, d, obstacle, radius, best.t);
     if (hit && hit.t < best.t) best = hit;
   }
   for (const c of world.level.blenders) {
@@ -240,5 +238,5 @@ export function tracePath(world: World, from: Vec, dir: Vec, speed: number, boun
 export function pointBlocked(world: World, p: Vec): boolean {
   if (world.planes.some(({ n, c }) => n.x * p.x + n.y * p.y < c)) return true;
   if (world.level.blenders.some((c) => Math.hypot(p.x - c.x, p.y - c.y) < world.level.blenderRadius)) return true;
-  return world.foams.some((b) => Matter.Bounds.contains(b.bounds, p));
+  return world.foams.some((b) => Matter.Bounds.contains(b.bounds, p) && Matter.Vertices.contains(b.vertices, p));
 }

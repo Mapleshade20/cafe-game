@@ -3,14 +3,40 @@ import type { Vec } from './world';
 
 export type ObstacleKind = 'light' | 'foam' | 'heavy' | 'brittle';
 export type ZoneKind = 'freeze' | 'grill';
+export type ObstacleShape = 'bar' | 'diamond' | 'hex' | 'octagon';
 
 export interface Obstacle {
   kind: ObstacleKind;
-  /** Center + size. Obstacles never rotate (hook/aim raycasts use their AABBs). */
+  /** Center, unrotated dimensions and fixed orientation (radians). */
   x: number;
   y: number;
   w: number;
   h: number;
+  shape?: ObstacleShape;
+  angle?: number;
+}
+
+// Centrally symmetric convex profiles: Matter's center of mass is the layout/sprite origin.
+const PROFILES: Record<ObstacleShape, number[][]> = {
+  bar: [[-1,-1],[1,-1],[1,1],[-1,1]],
+  diamond: [[0,-1],[1,0],[0,1],[-1,0]],
+  hex: [[-0.55,-1],[0.55,-1],[1,0],[0.55,1],[-0.55,1],[-1,0]],
+  octagon: [[-0.42,-1],[0.42,-1],[1,-0.42],[1,0.42],[0.42,1],[-0.42,1],[-1,0.42],[-1,-0.42]],
+};
+
+/** Rotated vertices relative to the center, shared by placement, physics and pixel art. */
+export function obstacleHull(o: Obstacle): Vec[] {
+  const c = Math.cos(o.angle ?? 0), s = Math.sin(o.angle ?? 0);
+  return PROFILES[o.shape ?? 'bar'].map(([u, v]) => {
+    const x = u * o.w / 2, y = v * o.h / 2;
+    return { x: x * c - y * s, y: x * s + y * c };
+  });
+}
+
+export function obstacleBounds(o: Obstacle): Rect {
+  const hull = obstacleHull(o);
+  const hw = Math.max(...hull.map(p => p.x)), hh = Math.max(...hull.map(p => p.y));
+  return { x: o.x - hw, y: o.y - hh, w: hw * 2, h: hh * 2 };
 }
 
 export interface Zone {
@@ -192,16 +218,25 @@ export function generateLevel(seed: number): Level {
     brittle: [40, 56, 24, 32],
   };
   const kinds: ObstacleKind[] = ['light', 'foam', 'foam', 'heavy', 'brittle', 'brittle'];
+  let shapes: ObstacleShape[] = [];
   for (let i = 0; i < count + 1; i++) {
     const kind = pick(kinds);
     const [w0, w1, h0, h1] = SIZES[kind];
     const w = Math.round(between(w0, w1) / 2) * 2;
-    const h = Math.round(between(h0, h1) / 2) * 2;
+    if (!shapes.length) shapes = ['bar', 'diamond', 'hex', 'octagon'];
+    const profile = pick(shapes);
+    const h = profile === 'bar' ? Math.round(between(h0, h1)) : Math.round(w * between(0.6, 1.05));
     const onAxis = i === count; // the last one goes on the center line, if it fits
-    const r = place(w, h, onAxis, 40);
+    const angle = (onAxis ? pick([0, 6]) : Math.floor(rng() * 12)) * Math.PI / 12;
+    const piece: Obstacle = { kind, x: 0, y: 0, w, h, shape: profile, angle };
+    const bounds = obstacleBounds(piece);
+    const r = place(bounds.w, bounds.h, onAxis, 30);
     if (!r) continue;
-    obstacles.push({ kind, x: r.x + w / 2, y: r.y + h / 2, w, h });
-    if (!onAxis) obstacles.push({ kind, x: 2 * CX - r.x - w / 2, y: r.y + h / 2, w, h });
+    shapes = shapes.filter(shape => shape !== profile);
+    piece.x = r.x + r.w / 2;
+    piece.y = r.y + r.h / 2;
+    obstacles.push(piece);
+    if (!onAxis) obstacles.push({ ...piece, x: 2 * CX - piece.x, angle: -angle });
   }
 
   return { name: shapeKind, shape, zones, blenders, blenderRadius, obstacles };

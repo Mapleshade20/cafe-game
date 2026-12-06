@@ -72,9 +72,8 @@ export class Stage {
       },
     });
 
-    for (const o of game.world.obstacles) {
-      const b = o.body.bounds;
-      const img = artImage(scene, o.body.position.x, o.body.position.y, obstacleKey(scene, o.kind, b.max.x - b.min.x, b.max.y - b.min.y)).setDepth(DEPTH.foams);
+    for (const [i, o] of game.world.obstacles.entries()) {
+      const img = artImage(scene, o.body.position.x, o.body.position.y, obstacleKey(scene, level.obstacles[i], i)).setDepth(DEPTH.foams);
       this.obstacles.set(o.body.id, img);
     }
 

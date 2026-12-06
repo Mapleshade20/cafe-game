@@ -19,7 +19,7 @@ export class Game {
   readonly items: ItemField;
   /** One Blender per level blender, same order as `world.level.blenders`. */
   readonly blenders: Blender[];
-  readonly customers = new Customers();
+  readonly customers: Customers;
   readonly players: [Player, Player];
   /** Filled during `tick`, drained by the view (`drainEvents`). */
   events: GameEvent[] = [];
@@ -38,7 +38,9 @@ export class Game {
     readonly round: number,
     screen: Screen,
     level: Level = classicLevel(),
+    orderRng: () => number = Math.random,
   ) {
+    this.customers = new Customers(orderRng);
     this.screen = screen;
     this.world = createWorld(level);
     this.blenders = level.blenders.map(() => new Blender());

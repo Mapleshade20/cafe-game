@@ -1,4 +1,5 @@
-import { FOAM, HOOK, ITEM, THROW } from './sim/config';
+import { AIM, BLENDER, FOAM, HOOK, ITEM, QUEUE, THROW } from './sim/config';
+import feelDefaults from './sim/feel.json';
 import type { Game } from './sim/game';
 import { applyFoamTuning } from './sim/world';
 
@@ -23,11 +24,13 @@ function applyItemBodies(game: Game): void {
 }
 
 const PARAMS: Param[] = [
+  { label: 'Aim rotation (rad/s)', target: AIM, key: 'turnSpeed', min: 0.4, max: 6, step: 0.05 },
+  { label: 'Animal fetch speed (px/s)', target: QUEUE, key: 'fetchSpeed', min: 50, max: 500, step: 5 },
   { label: 'Hay bale weight (× food)', target: FOAM, key: 'massRatio', min: 1, max: 30, step: 0.5, apply: (g) => applyFoamTuning(g.world) },
   { label: 'Hay bale slide damping', target: FOAM, key: 'frictionAir', min: 0.01, max: 0.3, step: 0.005, apply: (g) => applyFoamTuning(g.world) },
   { label: 'Food damping', target: ITEM, key: 'frictionAir', min: 0.005, max: 0.06, step: 0.001, apply: applyItemBodies },
   { label: 'Food bounciness', target: ITEM, key: 'restitution', min: 0.3, max: 1, step: 0.01, apply: applyItemBodies },
-  { label: 'Tap throw speed', target: THROW, key: 'minSpeed', min: 2, max: 15, step: 0.5 },
+  { label: 'Tap throw speed', target: THROW, key: 'minSpeed', min: 2, max: 15, step: 0.1 },
   { label: 'Full-charge throw speed', target: THROW, key: 'maxSpeed', min: 10, max: ITEM.maxSpeed, step: 0.5 },
   { label: 'Charge time (s)', target: THROW, key: 'chargeSeconds', min: 0.2, max: 2, step: 0.05 },
   { label: 'Hook speed (px/s)', target: HOOK, key: 'speed', min: 500, max: 3000, step: 50 },
@@ -37,7 +40,7 @@ export function createTuningPanel(getGame: () => Game): { toggle(): void } {
   const defaults = PARAMS.map((p) => p.target[p.key] as number);
   const panel = document.createElement('div');
   panel.style.cssText =
-    'position:fixed;top:12px;right:12px;z-index:10;display:none;width:300px;padding:12px 14px;border-radius:12px;' +
+    'position:fixed;top:12px;right:12px;z-index:10;display:none;width:300px;max-height:90vh;overflow:auto;padding:12px 14px;border-radius:12px;' +
     'background:rgba(251,249,244,.96);box-shadow:0 6px 24px rgba(0,0,0,.3);font:13px system-ui,sans-serif;color:#2b2a27';
   panel.innerHTML = '<div style="font-weight:800;margin-bottom:8px">Feel tuning <span style="font-weight:500;color:#6d6a62">(` to close)</span></div>';
 
@@ -91,7 +94,10 @@ export function createTuningPanel(getGame: () => Game): { toggle(): void } {
     });
   });
   const copy = button('Copy values', () => {
-    const out = Object.fromEntries(PARAMS.map((p) => [`${configName(p.target)}.${p.key}`, p.target[p.key]]));
+    const groups: Record<keyof typeof feelDefaults, Record<string, unknown>> = { AIM, BLENDER, FOAM, HOOK, ITEM, QUEUE, THROW };
+    const out = Object.fromEntries(Object.entries(feelDefaults).map(([name, defaults]) => [
+      name, Object.fromEntries(Object.keys(defaults).map((k) => [k, groups[name as keyof typeof groups][k]])),
+    ]));
     const json = JSON.stringify(out, null, 2);
     console.info(json);
     void navigator.clipboard?.writeText(json).then(() => {
@@ -107,11 +113,4 @@ export function createTuningPanel(getGame: () => Game): { toggle(): void } {
       panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
     },
   };
-}
-
-function configName(target: object): string {
-  if (target === FOAM) return 'FOAM';
-  if (target === ITEM) return 'ITEM';
-  if (target === THROW) return 'THROW';
-  return 'HOOK';
 }
